@@ -51,6 +51,7 @@ from kumbha import assistant as A
 from kumbha import brains as B
 from kumbha import decide
 from kumbha import hotkey as H
+from kumbha import playback
 from kumbha import tamil
 from kumbha import tools as T
 from kumbha import voices as V
@@ -219,6 +220,7 @@ class Engine:
         self.ear: A.Listener | None = None
         self.stt = None
         self.tamil_ear: A.TamilEar | None = None  # Tamil speech, in Tamil script (TAMIL_EAR)
+        self.pc = playback.PcCheck()  # tells the PC's own sound (videos, calls, samples, Kumbha) from the owner
         self.asking = False  # waiting for the password or a yes: barge-in is paused
         self.secret: str | None = None  # a password typed in the card
         self.who = "kumbha"  # who answers: "kumbha" (commands) or "chat" (the conversation character)
@@ -393,6 +395,20 @@ class Engine:
             self.hub.emit(type="password", what=None)
             self.state("thinking")
 
+    def from_pc(self, audio, heard: str) -> bool:
+        """The turn came out of the PC's speakers (a video, a call, a voice sample, his own voice): not the owner."""
+        def transcribe(played):
+            segs = self.stt.transcribe(played, language="en", beam_size=1, vad_filter=True,
+                                       hotwords=A.hotwords(self.chat_ready()))[0]
+            return " ".join(seg.text for seg in segs).strip()
+        try:
+            if self.pc.from_pc(audio, self.ear.last_end, heard, transcribe):
+                log.info("Ignored %r: the PC's speakers said it", heard)
+                return True
+        except Exception:
+            log.exception("Checking the PC's own sound failed")
+        return False
+
     def hear(self, audio, keep: bool = True) -> str:
         """What was said: in Tamil script when the Tamil ear hears Tamil, else in English."""
         if self.tamil_ear:
@@ -427,7 +443,7 @@ class Engine:
                     log.info("No answer to '%s': not doing it", question)
                     return False
                 said = typed if typed is not None else self.hear(audio, keep=False)
-                if said and typed is None and self.speaker.is_echo(said):
+                if said and typed is None and (self.speaker.is_echo(said) or self.from_pc(audio, said)):
                     said = ""
                 answer = decide.yes_no(said)
                 log.info("Asked '%s', heard %r: %s", question, said, {True: "yes", False: "no", None: "unclear"}[answer])
@@ -522,6 +538,8 @@ class Engine:
                         if audio is None:
                             break
                         rest = A.wake_heard(stt, audio, chat=self.chat_ready())
+                        if rest is not None and self.from_pc(audio, f"Kumbha {rest}"):
+                            continue
                         if rest is not None:
                             log.info("Woken by voice")
                             return rest
@@ -573,6 +591,8 @@ class Engine:
                         return
                     if text and self.speaker.is_echo(text) and not spoken_command(text):  # the mic heard Kumbha herself
                         log.info("Ignored my own voice: %r", text)
+                        text = ""
+                    if text and self.from_pc(audio, text):  # a video, a call or a sample playing on the PC
                         text = ""
                     if not text:
                         text = None

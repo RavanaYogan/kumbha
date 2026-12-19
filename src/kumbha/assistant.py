@@ -270,6 +270,7 @@ class Listener:
         self.carry: list[np.ndarray] = []  # audio of the person talking over Kumbha
         self.stream: sd.InputStream | None = None
         self.hold = threading.Event()  # set while a question has the mic: watch() doesn't read it
+        self.last_end = 0.0  # monotonic time the last turn returned by listen() ended (see playback.py)
 
     def _on_audio(self, data, frames, t, status) -> None:
         block = data[:, 0].copy()
@@ -370,6 +371,7 @@ class Listener:
                 buf.append(c)
                 quiet = quiet + 1 if lv < start_th else 0
                 if quiet >= stop_frames or len(buf) * BLOCK > max_s * SR:
+                    self.last_end = time.monotonic()
                     return np.concatenate(buf)
 
     def watch(self, speaker: "Speaker", stop: threading.Event, hold_s: float = 0.4) -> bool:

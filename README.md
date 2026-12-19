@@ -78,6 +78,10 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ **Offline voice.** Kokoro on the CPU, used when the online voice can't be reached. It says Indian names and
   Tanglish words with Tamil sounds (Ravana is RAA-va-na, not ra-VAA-na).
 - ✅ **Ravana talks Tanglish.** Tamil and English mixed, the way friends talk (on Gemini; `CHAT_LANGUAGE=english` to turn off).
+- ✅ **Ignores the PC's own sound.** A video, a call or a voice sample saying "Kumbhakarna is awake" no longer wakes
+  him or gets answered: when the speakers were playing, what they played (recorded from the sound card's "Stereo
+  Mix" input) is transcribed too, and words that match are ignored. You talking over a video still counts.
+  English only: Tamil played by the PC isn't caught yet.
 - ✅ **Kumbha hears Tamil.** A second, multilingual Whisper checks each turn's language and writes Tamil speech in
   Tamil script; the local model understands it ("Spotify open பண்ணு" opens Spotify).
 - ✅ **Kumbha answers Tamil in Tanglish.** He still acts locally; his short reply is rewritten in Tanglish by Gemini
@@ -267,6 +271,8 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `KUMBHA_TITLE` | `Master` | How Kumbha addresses you ("Welcome back, Master.") |
 | `KUMBHA_PASSWORD` | (empty, actions blocked) | Password for shutdown, restart and sign-out (typed only) |
 | `KUMBHA_PLANNER` | `lines` | How the local model writes PC commands: `lines` (one action per line, run as written) or `tools` (JSON tool calls) |
+| `PC_SOUND_CHECK` | `on` | Ignore speech that came out of the PC's speakers (needs a loopback input such as Stereo Mix) |
+| `PC_SOUND_DEVICE` | `stereo mix,what u hear,loopback` | Names of the loopback input to look for |
 | `TAMIL_EAR` | `on` | Hear Tamil speech (multilingual Whisper, ~1 GB on the GPU, ~0.2 s a turn); `off` = English only |
 | `TAMIL_WHISPER` | `large-v3-turbo` | The Tamil ear's Whisper model |
 | `KUMBHA_TANGLISH` | `on` | Answer Tamil requests in Tanglish (rewritten by Gemini); `off` = always English |
@@ -421,6 +427,8 @@ src/kumbha/
   brains.py         persona, Gemini, memory (SQLite + RAG), computer-action rounds
   tools.py          the computer actions and the password lock
   decide.py         which actions ask first, and reading a spoken yes or no
+  playback.py       telling the PC's own sound (videos, calls, Kumbha) from you
+  hotkey.py         the system-wide hotkey (Windows RegisterHotKey)
   tamil.py          Tamil script to Tanglish, for what's shown on screen
   voices.py         Microsoft's Indian voices, Kokoro voices, the voice effect, the cloned voice
   accent.py         Indian names and Tanglish said with Tamil sounds (offline voice)
