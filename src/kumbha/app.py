@@ -50,6 +50,7 @@ from dotenv import load_dotenv
 from kumbha import ROOT
 from kumbha import assistant as A
 from kumbha import brains as B
+from kumbha import decide
 from kumbha import tamil
 from kumbha import tools as T
 from kumbha import voices as V
@@ -89,6 +90,7 @@ BARGE_IN = os.getenv("BARGE_IN", "on").strip().lower() != "off"
 WHISPER = os.getenv("WHISPER_MODEL", "medium.en")  # best on the owner's accent (19 Nov: 15% word errors vs 18% small.en)
 PASSWORD = os.getenv("KUMBHA_PASSWORD", "").strip()  # for shutdown/restart/sign-out; never logged, stored or sent to the model
 PASSWORD_WAIT_S = 30  # how long Kumbha waits for the password to be typed
+CONFIRM_WAIT_S = 8  # how long Kumbha waits for a yes or no before a risky action
 
 
 def voice_server_up() -> bool:
@@ -216,7 +218,8 @@ class Engine:
         self.tools: T.Tools | None = None
         self.ear: A.Listener | None = None
         self.stt = None
-        self.asking = False  # waiting for the password: barge-in is paused
+        self.tamil_ear: A.TamilEar | None = None  # Tamil speech, in Tamil script (TAMIL_EAR)
+        self.asking = False  # waiting for the password or a yes: barge-in is paused
         self.secret: str | None = None  # a password typed in the card
         self.who = "kumbha"  # who answers: "kumbha" (commands) or "chat" (the conversation character)
         self.brains: dict[str, B.Brain] = {}
@@ -390,6 +393,55 @@ class Engine:
             self.hub.emit(type="password", what=None)
             self.state("thinking")
 
+    def hear(self, audio, keep: bool = True) -> str:
+        """What was said: in Tamil script when the Tamil ear hears Tamil, else in English."""
+        if self.tamil_ear:
+            try:
+                if text := self.tamil_ear.hear(audio):
+                    if keep:
+                        A.save_heard(audio, text)
+                    return text
+            except Exception:
+                log.exception("The Tamil ear failed: English only from now on")
+                self.tamil_ear = None
+        return A.transcribe(self.stt, audio, keep=keep, chat=self.chat_ready())
+
+    def ask_yes(self, question: str) -> bool:
+        """Before an action that reaches other people or loses work (a call, closing a window): ask out loud and
+        take a spoken or typed yes, in English, Tamil or Tanglish ("aama", "venaam"). An unclear answer is asked
+        once more; then, like silence for CONFIRM_WAIT_S or the hotkey, it means no."""
+        self.asking = True
+        self.ear.hold.set()  # the barge-in watcher leaves the mic to this question
+        try:
+            self.speaker.wait()  # let him finish the sentence he started
+            for ask in (question, "Sorry, yes or no?"):
+                self.hub.emit(type="delta", text=f" {ask}")
+                self.speaker.say(ask)
+                self.speaker.wait()
+                self.state("listening", f"Say yes or no: {question}")
+                self.wake.clear()
+                audio = self.ear.listen(stop=self.wake, wait_s=CONFIRM_WAIT_S, max_s=6.0)
+                self.wake.clear()
+                typed = self._typed()
+                if self.ending.is_set() or (audio is None and typed is None):
+                    log.info("No answer to '%s': not doing it", question)
+                    return False
+                said = typed if typed is not None else self.hear(audio, keep=False)
+                if said and typed is None and self.speaker.is_echo(said):
+                    said = ""
+                answer = decide.yes_no(said)
+                log.info("Asked '%s', heard %r: %s", question, said, {True: "yes", False: "no", None: "unclear"}[answer])
+                if answer is not None:
+                    if not answer:
+                        self.speaker.say("Okay, I won't.")
+                    return answer
+            self.speaker.say("I'll leave it, then.")
+            return False
+        finally:
+            self.asking = False
+            self.ear.hold.clear()
+            self.state("thinking")
+
     def run(self) -> None:
         try:
             self._run()
@@ -417,9 +469,13 @@ class Engine:
             self.state("starting", "Voice server failed - text replies only")
         self.speaker = A.Speaker(voice, on_speaking=lambda: self.state("speaking"),
                                  on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay))
-        self.tools = T.Tools(say=self.speaker.say, notify=self.hub.emit, ask_password=self.ask_password)
+        self.tools = T.Tools(say=self.speaker.say, notify=self.hub.emit, ask_password=self.ask_password,
+                             ask_yes=self.ask_yes)
         self.state("starting", "Loading the ears")
         stt = self.stt = A.WhisperModel(WHISPER, device="cuda", compute_type="float16")
+        if A.TAMIL_EAR:
+            self.tamil_ear = A.TamilEar()
+            threading.Thread(target=self.tamil_ear.load, daemon=True).start()
         ear = self.ear = A.Listener()
         ear.calibrate()
         self.hub.emit(type="character", who="kumbha", name=NAME)
@@ -507,7 +563,7 @@ class Engine:
                 if audio is not None:
                     self.state("thinking", "Transcribing")
                     try:
-                        text = A.transcribe(stt, audio, chat=self.chat_ready())
+                        text = self.hear(audio)
                     except Exception as e:  # e.g. a CUDA library problem; say so and go back to sleep
                         log.exception("Transcription failed")
                         self.hub.emit(type="delta", text=f"(I couldn't hear that: {e})")
@@ -542,7 +598,7 @@ class Engine:
             text = None
 
     def _answer(self, ear: A.Listener, text: str) -> None:
-        self.hub.emit(type="user", text=text)
+        self.hub.emit(type="user", text=tamil.to_tanglish(text))  # Tamil speech is shown in Tanglish
         self.state("thinking")
         self.cut.clear()
         done = threading.Event()

@@ -30,6 +30,7 @@ from google.genai import types
 from pycaw.pycaw import AudioUtilities
 
 from kumbha import ROOT
+from kumbha import decide
 from kumbha import knowledge as K
 
 log = logging.getLogger(__name__)
@@ -404,12 +405,14 @@ ANSWER_TOOLS = set(K.PURE)  # the ones that only look something up or work it ou
 class Tools:
     """The actions, and the password guard for the risky ones.
 
-    say(text) speaks (timers), notify(**event) updates the card, ask_password(what) -> bool asks the person."""
+    say(text) speaks (timers), notify(**event) updates the card, ask_password(what) -> bool asks for the password,
+    ask_yes(question) -> bool asks out loud before an action that reaches other people or loses work (decide.risk)."""
 
-    def __init__(self, say=None, notify=None, ask_password=None) -> None:
+    def __init__(self, say=None, notify=None, ask_password=None, ask_yes=None) -> None:
         self.say = say or (lambda text: None)
         self.notify = notify or (lambda **ev: None)
         self.ask_password = ask_password or (lambda what: False)
+        self.ask_yes = ask_yes or (lambda question: False)  # nobody to ask: risky actions don't run
         self.declarations = DECLARATIONS
         self.timers: list[threading.Timer] = []
         self.apps: dict[str, tuple[str, str]] = {}
@@ -438,6 +441,15 @@ class Tools:
             return POWER[args["action"]][1]
         return None
 
+    def would_act(self, name: str, args: dict) -> bool:
+        """Only ask when the action would really happen: no question for a contact or window that isn't there."""
+        if name == "phone_call":
+            who = str(args.get("who", "")).strip()
+            return bool(PHONE_NUMBER.match(who) or find_contact(who, load_contacts()))
+        if name == "window" and args.get("action") == "close":
+            return find_window(args.get("app")) is not None
+        return True
+
     def run(self, name: str, args: dict) -> dict:
         fn = self.actions.get(name)
         if fn is None:
@@ -447,6 +459,12 @@ class Tools:
             log.warning("Action %s refused: no correct password", name)
             return failed("Cancelled: the password was not given or was wrong. Don't retry unless the person asks again.",
                           summary=f"{what}: cancelled")
+        if not what and decide.risk(name, args) >= decide.ASK_AT and self.would_act(name, args):
+            ask = decide.question(name, args)
+            if not self.ask_yes(ask):
+                log.info("Action %s %s not confirmed", name, args)
+                return failed("Cancelled: the person didn't say yes. Don't retry unless they ask again.",
+                              summary=f"{ask.rstrip('?')}: cancelled")
         try:
             result = fn(**args)
         except TypeError as e:  # the model sent arguments this action doesn't take

@@ -58,8 +58,11 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ Screenshot, lock the PC, and battery, CPU, memory and disk status.
 - ✅ Timers and reminders that Kumbha says out loud when they're due.
 - ✅ **Phone calls** through your mobile with Windows Phone Link ("call Amma"), and saving contacts by voice.
-- ✅ Several steps in one request ("open Spotify and set the volume to 30").
+- ✅ Several steps in one request ("open Spotify and set the volume to 30"). The local model writes one action per
+  line and each runs as soon as its line is written (the first action starts ~0.2 s in instead of ~0.5 s).
 - ✅ **Password lock.** Shutdown, restart and sign-out need a password, typed in the card only (never spoken).
+- ✅ **Asks before risky actions.** Before a phone call or closing a window Kumbha asks ("Call Amma now?") and only
+  acts on a clear yes, spoken or typed, in English, Tamil or Tanglish ("aama", "seri", "venaam").
 
 **Security**
 - ✅ The card's web server listens on `127.0.0.1` only (never the network) and is threaded, so the live event
@@ -75,6 +78,10 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ **Offline voice.** Kokoro on the CPU, used when the online voice can't be reached. It says Indian names and
   Tanglish words with Tamil sounds (Ravana is RAA-va-na, not ra-VAA-na).
 - ✅ **Ravana talks Tanglish.** Tamil and English mixed, the way friends talk (on Gemini; `CHAT_LANGUAGE=english` to turn off).
+- ✅ **Kumbha hears Tamil.** A second, multilingual Whisper checks each turn's language and writes Tamil speech in
+  Tamil script; the local model understands it ("Spotify open பண்ணு" opens Spotify).
+- ✅ **Kumbha answers Tamil in Tanglish.** He still acts locally; his short reply is rewritten in Tanglish by Gemini
+  and spoken by the Tamil voice Pallavi. English requests stay English (`KUMBHA_TANGLISH=off` for English only).
 - ✅ **Voice effect.** An optional deep, metallic effect.
 - ✅ **Voice cloning pipeline.** Record your own clips, prepare long recordings and fine-tune GPT-SoVITS to speak in your voice (optional, see below).
 
@@ -120,7 +127,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 
 - **Ravana's own 3D face**, once his character model is ready (until then he wears a crown and earrings on Kumbha's face, in blue).
 - Optional voice check (only answer the owner's voice), so the wake word only answers you.
-- Tanglish for Kumbha too (the local model), Tamil speech recognition, and the finished cloned voice.
+- Tanglish from the local model itself (it needs fine-tuning on Tanglish replies), and the finished cloned voice.
 - More actions, such as files and terminal commands. Anything that deletes or removes will sit behind the same password lock.
 
 ---
@@ -219,6 +226,21 @@ Shutdown, restart and sign-out are locked behind `KUMBHA_PASSWORD`.
 
 Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't remove anything from your PC.
 
+### Asking first
+
+Actions that reach other people or can lose work are checked by `decide.py` before they run:
+
+| Action | What Kumbha does |
+|---|---|
+| Shutdown, restart, sign-out | The typed password (above) |
+| Phone call, closing a window | Asks out loud ("Call Amma now?", "Close Notepad?") and waits 8 seconds for a yes |
+| Any future action it doesn't know | Asks if its name or arguments hold a risky word (delete, send, pay...) |
+| Everything else | Just does it |
+
+- Only a clear yes counts. A no word anywhere wins ("yes... no, wait" is a no).
+- An unclear answer is asked once more; then, like silence or the hotkey, it means no.
+- He doesn't ask about a contact or a window that isn't there; he says so instead.
+
 ## Settings (`.env`)
 
 | Setting | Default | What it does |
@@ -244,6 +266,11 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 | `USER_NAME` | (empty) | Your name (Ravana uses it) |
 | `KUMBHA_TITLE` | `Master` | How Kumbha addresses you ("Welcome back, Master.") |
 | `KUMBHA_PASSWORD` | (empty, actions blocked) | Password for shutdown, restart and sign-out (typed only) |
+| `KUMBHA_PLANNER` | `lines` | How the local model writes PC commands: `lines` (one action per line, run as written) or `tools` (JSON tool calls) |
+| `TAMIL_EAR` | `on` | Hear Tamil speech (multilingual Whisper, ~1 GB on the GPU, ~0.2 s a turn); `off` = English only |
+| `TAMIL_WHISPER` | `large-v3-turbo` | The Tamil ear's Whisper model |
+| `KUMBHA_TANGLISH` | `on` | Answer Tamil requests in Tanglish (rewritten by Gemini); `off` = always English |
+| `KUMBHA_TAMIL_VOICE` | `ta-IN-PallaviNeural` | The voice for Kumbha's Tanglish replies |
 | `KUMBHA_BROWSER` | `brave` | Browser for "open the browser", websites and searches (brave, chrome, firefox, edge) |
 | `VOICE_WAKE` | `on` | Listen for "Hey Kumbha" / "Wake up, Kumbhakarna" in standby (`off` = hotkey only) |
 | `KUMBHA_HOTKEY` | `ctrl+alt+k` | The wake-up hotkey |
@@ -393,6 +420,8 @@ src/kumbha/
   assistant.py      listening, interrupting, speaking, lip-sync mouth shapes, streaming replies
   brains.py         persona, Gemini, memory (SQLite + RAG), computer-action rounds
   tools.py          the computer actions and the password lock
+  decide.py         which actions ask first, and reading a spoken yes or no
+  tamil.py          Tamil script to Tanglish, for what's shown on screen
   voices.py         Microsoft's Indian voices, Kokoro voices, the voice effect, the cloned voice
   accent.py         Indian names and Tanglish said with Tamil sounds (offline voice)
   ui/index.html     the card: HUD, chat, hologram (Three.js)

@@ -37,6 +37,7 @@ from google.genai import types
 from kumbha import ROOT
 from kumbha.knowledge import PURE as ANSWERS
 from kumbha.knowledge import fix_weekdays, parse_day
+from kumbha.tamil import has_tamil
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # fastembed downloads via huggingface_hub
 load_dotenv(ROOT / ".env")
@@ -64,6 +65,17 @@ OLLAMA_URL = "http://127.0.0.1:11434"
 OLLAMA_EXE = ROOT / "engines" / "ollama" / "ollama.exe"  # the standalone command-line build (no desktop app)
 OLLAMA_LOG = ROOT / "logs" / "ollama.log"
 OLLAMA_START_S = 60  # how long to wait for a server Kumbha started himself (a cold start can take ~25 s)
+# How the local model writes PC commands: "lines" (one action per line, each run as soon as its line is complete,
+# while the model writes the next) or "tools" (Ollama's JSON tool calls, all at the end). Measured with kumbha-qwen:
+# 12 commands, lines 12/12 with the first action after 0.18 s, tools 11/12 after 0.45 s. But on questions lines
+# skipped the lookups (weather opened the browser, news was made up), so questions always use tool calls.
+PLANNER = os.getenv("KUMBHA_PLANNER", "lines").strip().lower() or "lines"
+LINE_COMMAND = re.compile(r"^\s*(?:please\s+|can you\s+|could you\s+)?(open|close|start|launch|play|pause|resume|skip|"
+                          r"next|previous|mute|unmute|volume|turn|set|increase|decrease|lower|raise|brightness|call|dial|"
+                          r"ring|save|search|google|youtube|show|minimi[sz]e|maximi[sz]e|restore|focus|switch to|lock|"
+                          r"take|remind|cancel)\b", re.I)
+LINE = re.compile(r"^\s*(?:[-*]\s*)?([a-z_]+)\s*(\{.*\})?\s*$")
+SAY_LINE = re.compile(r'^\s*say\s*:?\s*"?(.*?)"?\s*$', re.I)
 FIRST_ROUND_CALLS = 5  # most actions a local model may start in one answer ("open Spotify, volume 30, next song" is 3)
 LATER_ROUND_CALLS = 2  # after the first actions, a local model may add at most this many new ones per round
 LOCAL_HISTORY = 6  # recent messages a local model sees, as a note in its instructions
@@ -88,6 +100,20 @@ LOCAL_ONLY = os.getenv("LOCAL_ONLY", "0").strip().lower() in ("1", "true", "yes"
 GEMINI_HARD = os.getenv("GEMINI_HARD", "on").strip().lower() not in ("0", "off", "no", "false")
 HARD_MIN_WORDS = int(os.getenv("HARD_MIN_WORDS", "6") or 6)  # a "why"/"how does" question this long goes to Gemini
 HARD_GEMINI_MODELS = "gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite"
+# Kumbha in Tanglish: when the person speaks Tamil, the local model still decides and acts (it understands Tamil
+# script well), but it was trained to reply in English and ignores "reply in Tanglish". So its short reply is
+# rewritten by Gemini (thinking off, ~1 s); if Gemini can't, the English reply stands. KUMBHA_TANGLISH=off: always English.
+KUMBHA_TANGLISH = os.getenv("KUMBHA_TANGLISH", "on").strip().lower() not in ("0", "off", "no", "false")
+TANGLISH_GEMINI_MODELS = "gemini-3.1-flash-lite,gemini-2.5-flash-lite,gemini-flash-lite-latest"
+TANGLISH_TIMEOUT_MS = 10_000  # the API refuses anything shorter
+TANGLISH_REWRITE = ("Rewrite what the voice assistant Kumbha is about to say, in Tanglish, the way people talk in Chennai. "
+                    "Every Tamil word in Tamil script; only English words (apps, numbers, tech words, names) in English "
+                    "letters. Never write Tamil words in English letters. Keep every sentence and the meaning, names and "
+                    "numbers; keep it as short. Say \"Master\" only if the English does. Plain text only, nothing else.\n"
+                    "Examples:\nSpotify is open. -> Spotify open பண்ணிட்டேன்.\n"
+                    "Turned the volume down, Master. -> Volume குறைச்சிட்டேன், Master.\n"
+                    "I'm Kumbhakarna, your assistant. -> நான் Kumbhakarna, உங்க assistant.\n"
+                    "Why did the computer sneeze? It had a virus. -> Computer ஏன் தும்மிச்சு தெரியுமா? அதுக்கு virus வந்துடுச்சு.")
 HARD_TIMEOUT_MS = 60_000  # no answer from Gemini in this time: the local model answers
 HARD_THINKING = int(os.getenv("HARD_THINKING", "512") or 0)  # thinking tokens for a hard question (-1: Gemini decides, slow)
 SOLO_TEMPERATURE, SOLO_REPLY_TOKENS = 0.3, 360  # steadier tool choice; room for a short explanation
@@ -413,6 +439,40 @@ def parse_call(call: dict, schemas: dict) -> tuple[str, dict]:
     return name, coerce(args if isinstance(args, dict) else {}, schemas.get(name))
 
 
+def lines_prompt(declarations) -> str:
+    """The planner's rules: every action on its own line, as `name {json args}`, then `say "..."`."""
+    tools = "\n".join(f"- {d.name} {json.dumps((d.parameters_json_schema or {}).get('properties', {}), separators=(',', ':'))}: "
+                      f"{d.description}" for d in declarations)
+    return ("\n\nHow to act: write each action on its own line as the action name and its arguments in JSON, and write one "
+            "line for EVERY action asked for, in order. Then end with one line: say \"<your short reply>\". With no "
+            "action needed, write only the say line. Never write an action you aren't doing.\n"
+            "Example, 'open paint and turn the volume down':\nopen_app {\"name\": \"paint\"}\nset_volume {\"change\": \"down\"}\n"
+            "say \"Paint is open and the volume is down.\"\n"
+            "Example, 'unmute and focus word':\nset_volume {\"change\": \"unmute\"}\nwindow {\"action\": \"focus\", \"app\": \"word\"}\n"
+            "say \"Done.\"\n"
+            "Example, 'what's the capital of France':\nsay \"Paris.\"\n"
+            f"The actions:\n{tools}")
+
+
+class StreamGuard:
+    """Complete lines from streamed text, each once: a line that arrives twice (the model repeating itself) runs once."""
+
+    def __init__(self) -> None:
+        self.buf, self.seen = "", set()
+
+    def feed(self, piece: str, final: bool = False) -> list[str]:
+        self.buf += piece
+        *done, self.buf = self.buf.split("\n")
+        if final:
+            done, self.buf = done + [self.buf], ""
+        out = []
+        for line in (d.strip() for d in done):
+            if line and line not in self.seen:
+                self.seen.add(line)
+                out.append(line)
+        return out
+
+
 def call_key(name: str, args: dict) -> str:
     return name + json.dumps(args, sort_keys=True, default=str)
 
@@ -557,6 +617,8 @@ class Brain:
     `declarations` (computer actions) the model may call them: each call goes to run_tool(name, args), whose
     result dict is sent back so the model can continue (up to MAX_TOOL_ROUNDS times)."""
 
+    turn_hint = ""  # a short reminder sent with each message (not saved in the history)
+
     label = "?"
     recall_chats = True  # old conversations found by meaning go into the prompt (off for Kumbha)
 
@@ -578,7 +640,6 @@ class Brain:
 
 
 class GeminiBrain(Brain):
-    turn_hint = ""  # a short reminder sent with each message (not saved in the history)
 
     """Gemini (free tier). `key_env` names the .env key; `fallback_env` is used, with a warning, if it's empty.
 
@@ -666,6 +727,34 @@ class GeminiBrain(Brain):
                 yield "text", " "  # keep the next round's words apart from the last
 
 
+class TanglishWriter:
+    """Rewrites a short English reply in Tanglish (Tamil words in Tamil script) with Gemini, for Kumbha's voice."""
+
+    def __init__(self) -> None:
+        key = os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("CHAT_GEMINI_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("no Gemini key")
+        self.client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version="v1beta", timeout=TANGLISH_TIMEOUT_MS))
+        self.models = model_chain(os.getenv("TANGLISH_GEMINI_MODELS") or TANGLISH_GEMINI_MODELS)
+        self.resting: dict[str, float] = {}
+
+    def write(self, english: str) -> str | None:
+        cfg = types.GenerateContentConfig(system_instruction=TANGLISH_REWRITE, temperature=0.3, max_output_tokens=400,
+                                          thinking_config=types.ThinkingConfig(thinking_budget=0))
+        for model in self.models:
+            if self.resting.get(model, 0) > time.monotonic():
+                continue
+            try:
+                out = (self.client.models.generate_content(model=model, contents=english, config=cfg).text or "").strip()
+                if out:
+                    return out
+            except Exception as e:  # quota, no internet, timeout: the next model, then English
+                if getattr(e, "code", None) == 429:
+                    self.resting[model] = time.monotonic() + QUOTA_REST_S
+                log.warning("Tanglish rewrite with %s failed: %s", model, str(e)[:120])
+        return None
+
+
 class OllamaBrain(Brain):
     """A local model through Ollama's chat API (offline, free). Tool calls come back as JSON, no streaming
     needed: command replies are one sentence. The model stays loaded for OLLAMA_KEEP between commands."""
@@ -681,6 +770,7 @@ class OllamaBrain(Brain):
         self.last_calls: list[tuple[str, dict]] = []  # the computer actions of the last request
         self.helper: GeminiBrain | None = None  # answers hard questions (GEMINI_HARD); see use_gemini_for_hard()
         self.last_hard = False  # the last request went to the helper: its follow-ups go there too
+        self.tanglish: TanglishWriter | None = None  # rewrites replies to Tamil requests (see use_tanglish)
         self.label = f"{model} (local)"
         # reasoning models (and the fine-tuned qwen3, named "<something>-qwen"): answer straight away
         base = model.split(":")[0]
@@ -707,6 +797,47 @@ class OllamaBrain(Brain):
             raise requests.HTTPError(f"Ollama {r.status_code}: {r.text[:300]}", response=r)
         return r.json().get("message", {})
 
+    def _plan_lines(self, messages: list[dict], declarations, schemas: dict, run_tool, done: set):
+        """One planner round in lines: each action runs as soon as its line is complete. Returns (what it says,
+        [(name, args, result)] for the actions run). Unknown actions are skipped; a repeated one ends the list."""
+        body = {"model": self.model, "messages": [dict(messages[0], content=messages[0]["content"] + lines_prompt(declarations)),
+                                                  *messages[1:]],
+                "stream": True, "keep_alive": OLLAMA_KEEP,
+                "options": {"temperature": self.temperature, "num_ctx": OLLAMA_CTX, "num_predict": self.reply_tokens}}
+        if self.no_think:
+            body["think"] = False
+        guard, said, ran, stop = StreamGuard(), [], [], False
+        with requests.post(f"{self.url}/api/chat", json=body, stream=True, timeout=120) as r:
+            if r.status_code >= 400:
+                raise requests.HTTPError(f"Ollama {r.status_code}: {r.text[:300]}", response=r)
+            for raw in r.iter_lines():
+                if not raw:
+                    continue
+                part = json.loads(raw)
+                for line in guard.feed(part.get("message", {}).get("content", ""), final=part.get("done", False)):
+                    if stop:
+                        continue
+                    if m := SAY_LINE.match(line):
+                        said.append(m.group(1).strip())
+                        continue
+                    m = LINE.match(line)
+                    if not m or m.group(1) not in schemas:
+                        if not m and not ran:  # a plain answer instead of a say line
+                            said.append(line)
+                        else:
+                            log.debug("Planner line skipped: %r", line[:80])
+                        continue
+                    name, args = parse_call({"function": {"name": m.group(1), "arguments": m.group(2) or "{}"}}, schemas)
+                    if call_key(name, args) in done or len(ran) >= FIRST_ROUND_CALLS:
+                        log.warning("Planner: stopped at %s (repeated, or more than %d actions)", name, FIRST_ROUND_CALLS)
+                        stop = True
+                        continue
+                    done.add(call_key(name, args))
+                    ran.append((name, args, run_tool(name, args)))
+                if part.get("done"):
+                    break
+        return " ".join(s for s in said if s), ran
+
     def _ask_helper(self, user_text: str):
         """Gemini answers a hard question. Returns True when it answered; False (nothing said yet) when it's out
         of quota, offline or failing, so the local model answers instead."""
@@ -727,6 +858,21 @@ class OllamaBrain(Brain):
         return False
 
     def stream(self, user_text: str, declarations=None, run_tool=None):
+        """A Tamil request (Tamil script, from the Tamil ear) gets its reply in Tanglish: the actions still run as
+        they come, the words are held back until the end and rewritten."""
+        if not (self.tanglish and has_tamil(user_text)):
+            yield from self._stream(user_text, declarations, run_tool)
+            return
+        english = []
+        for kind, piece in self._stream(user_text, declarations, run_tool):
+            if kind == "text":
+                english.append(piece)
+            else:
+                yield kind, piece
+        english = "".join(english).strip()
+        yield "text", (self.tanglish.write(english) if english else None) or english
+
+    def _stream(self, user_text: str, declarations=None, run_tool=None):
         hard = bool(self.helper) and hard_question(user_text, self.last_hard)
         self.last_hard = hard
         if hard and self.helper.available():
@@ -760,7 +906,9 @@ class OllamaBrain(Brain):
                              for i, m in enumerate(recent))
             note = (f"\n\nWhat they asked earlier in this conversation, oldest first (already handled; if they ask for "
                     f"something again, do it again with your tools):\n{note}") if note else ""
-        asked, pre = user_text, None
+        asked, pre, hint = user_text, None, None
+        if self.turn_hint:  # e.g. "reply in Tanglish" for this turn; not saved in the history
+            asked = f"{user_text}\n\n({self.turn_hint})"
         if self.solo and tools:
             if _REPEAT.match(user_text) and self.last_calls:  # "do it again": exactly the last actions, no guessing
                 results = [run_tool(n, a) for n, a in self.last_calls]
@@ -772,7 +920,7 @@ class OllamaBrain(Brain):
             hint, pre = route(user_text, last)  # which tool fits, when it's obvious; the person never sees this note
             if hint:
                 log.debug("Tool hint: %s", hint)
-                asked = f"{user_text}\n\n(Note from the app, not the person: {hint}.)"
+                asked = f"{asked}\n\n(Note from the app, not the person: {hint}.)"
         messages = [{"role": "system", "content": system_prompt(self.persona, self.memory.context(user_text, self.recall_chats)) + note},
                     {"role": "user", "content": asked}]
         said, done, nudged = False, set(), False  # done: actions already carried out for this request
@@ -783,8 +931,19 @@ class OllamaBrain(Brain):
             messages += [{"role": "assistant", "content": "", "tool_calls": [{"function": {"name": pre[0], "arguments": pre[1]}}]},
                          {"role": "tool", "content": json.dumps(result), "tool_name": pre[0]}]
         for rnd in range(MAX_TOOL_ROUNDS + 1):
-            msg = self._chat(messages, tools)
-            text, calls = (msg.get("content") or "").strip(), [parse_call(c, schemas) for c in msg.get("tool_calls") or []]
+            if rnd == 0 and tools and PLANNER == "lines" and not pre and not hint and LINE_COMMAND.match(user_text):
+                text, ran_now = self._plan_lines(messages, declarations, schemas, run_tool, done)
+                calls = []
+                if ran_now:
+                    messages += [{"role": "assistant", "content": "",
+                                  "tool_calls": [{"function": {"name": n, "arguments": a}} for n, a, _ in ran_now]},
+                                 *({"role": "tool", "content": json.dumps(res), "tool_name": n} for n, _, res in ran_now)]
+                    self.last_calls += [(n, a) for n, a, _ in ran_now if n not in ANSWERS]
+                    if not text or any(n in ANSWERS or not res.get("ok") for n, _, res in ran_now):
+                        continue  # the answer depends on what came back: the next round reads the results
+            else:
+                msg = self._chat(messages, tools)
+                text, calls = (msg.get("content") or "").strip(), [parse_call(c, schemas) for c in msg.get("tool_calls") or []]
             if calls and tools:
                 # Small models sometimes run off and call tool after tool. A repeated call ends the list; a first
                 # answer may hold up to FIRST_ROUND_CALLS actions, later rounds a couple of new ones. Past that,
@@ -853,6 +1012,17 @@ def use_gemini_for_hard(brain: OllamaBrain) -> None:
     log.info("Hard questions (long why, explain) go to Gemini; the local model answers if it can't")
 
 
+def use_tanglish(brain: OllamaBrain) -> None:
+    """Replies to Tamil requests in Tanglish (KUMBHA_TANGLISH), when there's a Gemini key to rewrite them."""
+    if not KUMBHA_TANGLISH:
+        return
+    try:
+        brain.tanglish = TanglishWriter()
+        log.info("Tamil requests get Tanglish replies (rewritten by Gemini)")
+    except RuntimeError:
+        log.info("Replies stay in English: no Gemini key to rewrite them in Tanglish")
+
+
 def local_brain(memory: Memory) -> Brain:
     """The one brain of LOCAL_ONLY mode: the local model does commands, questions, lookups and conversation."""
     url, model = os.getenv("OLLAMA_URL", OLLAMA_URL).strip() or OLLAMA_URL, os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).strip() or OLLAMA_MODEL
@@ -860,6 +1030,7 @@ def local_brain(memory: Memory) -> Brain:
     brain.recall_chats = False  # saved facts only; the recent exchanges come in through the history note
     brain.solo = True
     use_gemini_for_hard(brain)
+    use_tanglish(brain)
     return brain
 
 
@@ -876,6 +1047,7 @@ def kumbha_brain(memory: Memory) -> Brain:
         brain = OllamaBrain(memory, PERSONA, 0.4, url, model)
         brain.recall_chats = False  # commands: saved facts only; old chat replies get copied by a small model
         use_gemini_for_hard(brain)
+        use_tanglish(brain)
         return brain
     if want == "auto":
         log.info("Kumbha runs on Gemini (install Ollama and pull %s to go offline)", model)

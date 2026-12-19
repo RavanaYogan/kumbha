@@ -122,8 +122,9 @@ class EdgeVoice:
     TIMEOUT_S = 8
     REST_S = 60  # after a failure, the offline voice speaks for this long before the online one is tried again
 
-    def __init__(self, voice: str, speed: float = 1.0, fallback=None) -> None:
+    def __init__(self, voice: str, speed: float = 1.0, fallback=None, tamil_voice: str | None = None) -> None:
         self.voice, self.speed = voice, speed
+        self.tamil_voice = tamil_voice  # says the sentences written in Tamil script (Kumbha's Tanglish replies)
         self.rate = f"{round((speed - 1) * 100):+d}%"
         self._fallback, self._make_fallback = None, fallback
         self._resting_until = 0.0
@@ -132,16 +133,19 @@ class EdgeVoice:
     def ready(self) -> bool:
         return True
 
-    async def _stream(self, text: str) -> bytes:
+    async def _stream(self, text: str, voice: str) -> bytes:
         import edge_tts
         data = b""
-        async for chunk in edge_tts.Communicate(text, self.voice, rate=self.rate).stream():
+        async for chunk in edge_tts.Communicate(text, voice, rate=self.rate).stream():
             if chunk["type"] == "audio":
                 data += chunk["data"]
         return data
 
-    def say_as(self, text: str) -> str:
-        for pattern, spoken in SAY_AS.get(self.voice[:2], []):
+    def voice_for(self, text: str) -> str:
+        return self.tamil_voice if self.tamil_voice and tamil.has_tamil(text) else self.voice
+
+    def say_as(self, text: str, voice: str | None = None) -> str:
+        for pattern, spoken in SAY_AS.get((voice or self.voice)[:2], []):
             text = re.sub(pattern, spoken, text, flags=re.I)
         return text
 
@@ -149,7 +153,8 @@ class EdgeVoice:
         if time.monotonic() < self._resting_until and self._fallback is not None:
             return self._fallback.synth(text)
         try:
-            data = asyncio.run(asyncio.wait_for(self._stream(self.say_as(text)), self.TIMEOUT_S))
+            voice = self.voice_for(text)
+            data = asyncio.run(asyncio.wait_for(self._stream(self.say_as(text, voice), voice), self.TIMEOUT_S))
             if not data:
                 raise RuntimeError("no audio")
             audio, sr = sf.read(io.BytesIO(data), dtype="float32")
@@ -225,7 +230,8 @@ def make_voice() -> EdgeVoice | StockVoice | CloneVoice:
         voice = kokoro_voice()
     else:
         voice = EdgeVoice(os.getenv("EDGE_VOICE", "en-IN-NeerjaNeural").strip() or "en-IN-NeerjaNeural",
-                          float(os.getenv("VOICE_SPEED", "1.0")), kokoro_voice)
+                          float(os.getenv("VOICE_SPEED", "1.0")), kokoro_voice,
+                          tamil_voice=os.getenv("KUMBHA_TAMIL_VOICE", "ta-IN-PallaviNeural").strip() or None)
     log.info("Voice: %s", voice.label)
     return voice
 

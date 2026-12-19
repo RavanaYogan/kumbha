@@ -25,6 +25,7 @@ import soundfile as sf
 from faster_whisper import WhisperModel
 
 from kumbha import ROOT
+from kumbha import decide
 from kumbha.brains import LOCAL_ONLY, REMEMBER, Brain, Memory, chat_name, kumbha_brain, thought_title
 from kumbha.log import setup_logging
 from kumbha.record_voice import db
@@ -50,6 +51,13 @@ NOISE_WINDOW_S = 3  # the room's noise is measured over the last few seconds of 
 NOISE_PERCENTILE = 30  # the quiet part of those seconds: clicks, voices and bangs don't count as the room
 ECHO_WINDOW_S = 6.0  # for this long after Kumbha spoke, a transcript that matches his words is his own echo
 NO_SPEECH = 0.6  # Whisper's no-speech probability above which a turn is noise, not words
+# The Tamil ear: medium.en only knows English (Tamil comes out as "Volume Konjam Kami Pannu"), so during a
+# conversation a multilingual Whisper checks each turn's language and writes Tamil speech in Tamil script.
+# Tested 19 Dec 2026 on 16 Tamil clips and 40 of the owner's English ones: at 0.7, 11 Tamil found, no English taken
+# for Tamil (English went up to 0.64). Short ones ("நீ யாரு?") get missed and stay English. ~0.2 s a turn, ~1 GB on the GPU.
+TAMIL_EAR = os.getenv("TAMIL_EAR", "on").strip().lower() not in ("0", "off", "no", "false")
+TAMIL_WHISPER = os.getenv("TAMIL_WHISPER", "large-v3-turbo").strip() or "large-v3-turbo"
+TAMIL_SURE = 0.7  # how sure the language check must be that it's Tamil
 HALLUCINATIONS = {"you", "thank you", "thanks", "thank you for watching", "thanks for watching", "bye", "okay", "so",
                   "subtitles by the amara org community", "please subscribe", "the end", "hmm", "mm", "uh", "um"}
 WORDS = re.compile(r"[^a-z0-9' ]+")
@@ -194,6 +202,35 @@ def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bo
     return text
 
 
+class TamilEar:
+    """A multilingual Whisper that hears Tamil (in Tamil script). Loaded in the background (load())."""
+
+    def __init__(self) -> None:
+        self.model: WhisperModel | None = None
+
+    def load(self) -> None:
+        try:
+            self.model = WhisperModel(TAMIL_WHISPER, device="cuda", compute_type="int8_float16")
+            log.info("Tamil ear ready (%s)", TAMIL_WHISPER)
+        except Exception:
+            log.exception("The Tamil ear couldn't load: English only")
+
+    def hear(self, audio: np.ndarray) -> str | None:
+        """The words in Tamil script when the turn was spoken in Tamil, else None (the English ear takes it)."""
+        if self.model is None:
+            return None
+        _, _, probs = self.model.detect_language(audio)
+        ta = dict(probs).get("ta", 0.0)
+        if ta < TAMIL_SURE:
+            return None
+        segs = list(self.model.transcribe(audio, language="ta", beam_size=5, vad_filter=True)[0])
+        if not segs or max(s.no_speech_prob for s in segs) > NO_SPEECH or min(s.avg_logprob for s in segs) < -1.2:
+            return None
+        text = " ".join(s.text for s in segs).strip()
+        log.info("Heard Tamil (%.2f): %s", ta, to_tanglish(text))
+        return text or None
+
+
 def save_heard(audio: np.ndarray, text: str) -> None:
     """Keep the last HEARD_KEEP utterances (wav + what Whisper made of it) in data/heard, on this PC only, so
     speech recognition can be tested on the owner's real voice. HEARD_KEEP=0 in .env turns it off."""
@@ -232,6 +269,7 @@ class Listener:
         self.q: queue.Queue = queue.Queue(maxsize=int(MIC_BUFFER_S * SR / BLOCK))
         self.carry: list[np.ndarray] = []  # audio of the person talking over Kumbha
         self.stream: sd.InputStream | None = None
+        self.hold = threading.Event()  # set while a question has the mic: watch() doesn't read it
 
     def _on_audio(self, data, frames, t, status) -> None:
         block = data[:, 0].copy()
@@ -347,6 +385,9 @@ class Listener:
         with self.session():
             self._drain()
             while not stop.is_set():
+                if self.hold.is_set():
+                    time.sleep(0.05)
+                    continue
                 try:
                     c = self.q.get(timeout=0.1)
                 except queue.Empty:
@@ -507,7 +548,7 @@ def reply(brain: Brain, speaker: Speaker, user_text: str, on_text=None, on_thoug
 
     Set `abort` to cut the reply short (the person interrupted). Memory notes go to `on_remember`.
     With `tools` the brain can act on the PC; each result goes to on_action(name, result)."""
-    log.info("You: %s", user_text)
+    log.info("You: %s", to_tanglish(user_text))
     t0, full, shown, pending, acted = time.perf_counter(), "", "", "", False
     filler = threading.Timer(FILLER_AFTER_S, lambda: speaker.say(random.choice(FILLERS)))
     filler.start()
@@ -600,7 +641,7 @@ def main() -> None:
     secret = os.getenv("KUMBHA_PASSWORD", "").strip()
     # the password can only be typed here (hidden); in voice mode risky actions are refused
     tools = Tools(say=speaker.say, ask_password=(lambda what: password_ok(getpass.getpass(f"{what} - password: "), secret))
-                  if a.text else None)
+                  if a.text else None, ask_yes=(lambda q: decide.yes_no(input(f"{q} ")) is True) if a.text else None)
 
     if a.text:
         while (q := input("\nYou: ").strip()).lower() not in {"exit", "quit", "bye"}:
