@@ -229,7 +229,8 @@ def make_voice() -> EdgeVoice | StockVoice | CloneVoice:
     elif kind == "stock":
         voice = kokoro_voice()
     else:
-        voice = EdgeVoice(os.getenv("EDGE_VOICE", "en-IN-NeerjaNeural").strip() or "en-IN-NeerjaNeural",
+        # Pallavi (Tamil) says the names right from Tamil script (SAY_AS); every English voice got them wrong
+        voice = EdgeVoice(os.getenv("EDGE_VOICE", "ta-IN-PallaviNeural").strip() or "ta-IN-PallaviNeural",
                           float(os.getenv("VOICE_SPEED", "1.0")), kokoro_voice,
                           tamil_voice=os.getenv("KUMBHA_TAMIL_VOICE", "ta-IN-PallaviNeural").strip() or None)
     log.info("Voice: %s", voice.label)

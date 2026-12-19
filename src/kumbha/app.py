@@ -42,7 +42,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-import keyboard
 import psutil
 import requests
 from dotenv import load_dotenv
@@ -51,6 +50,7 @@ from kumbha import ROOT
 from kumbha import assistant as A
 from kumbha import brains as B
 from kumbha import decide
+from kumbha import hotkey as H
 from kumbha import tamil
 from kumbha import tools as T
 from kumbha import voices as V
@@ -838,7 +838,7 @@ class Controls:
         self.shell, self.hub, self.engine = shell, hub, engine
         self.values = shell.load_settings({"kumbha": True, "subtitles": True, "ravana": not B.LOCAL_ONLY})
         self.island = self.widget = self.tray = self.server = None
-        self.hotkey_id = None
+        self.hotkey_id: H.GlobalHotkey | None = None
         engine.ravana_on = self.values["ravana"]
         if not self.values["kumbha"]:
             engine.on.clear()
@@ -881,10 +881,12 @@ class Controls:
         """The hotkey works only while Kumbha is switched on."""
         try:
             if self.values["kumbha"] and self.hotkey_id is None:
-                self.hotkey_id = keyboard.add_hotkey(HOTKEY, self.engine.hotkey)
-                log.info("Hotkey on: %s", HOTKEY)
+                key = H.GlobalHotkey(HOTKEY, self.engine.hotkey)
+                if key.start():
+                    self.hotkey_id = key
+                    log.info("Hotkey on: %s", HOTKEY)
             elif not self.values["kumbha"] and self.hotkey_id is not None:
-                keyboard.remove_hotkey(self.hotkey_id)
+                self.hotkey_id.stop()
                 self.hotkey_id = None
                 log.info("Hotkey off")
         except Exception:

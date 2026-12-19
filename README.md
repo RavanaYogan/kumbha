@@ -72,9 +72,9 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ The page can't be embedded by other sites, and it only loads its own files.
 
 **Voice**
-- ✅ **Indian voices.** Kumbha speaks Indian English with Microsoft's neural voice Neerja, Ravana Tanglish with the Tamil voice Valluvar (the
-  voices behind Edge's Read Aloud, through edge-tts: online, free, no key). They say Indian names and Tanglish
-  properly. The reply text goes to Microsoft's voice service; set `KUMBHA_VOICE=stock` to keep everything offline.
+- ✅ **Indian voices.** Kumbha speaks with Microsoft's Tamil neural voice Pallavi, Ravana with the Tamil voice Valluvar
+  (the voices behind Edge's Read Aloud, through edge-tts: online, free, no key). Names go to them in Tamil script,
+  so Kumbhakarna and Ravana are said right (the Indian English voices cut and stressed them wrong). The reply text goes to Microsoft's voice service; set `KUMBHA_VOICE=stock` to keep everything offline.
 - ✅ **Offline voice.** Kokoro on the CPU, used when the online voice can't be reached. It says Indian names and
   Tanglish words with Tamil sounds (Ravana is RAA-va-na, not ra-VAA-na).
 - ✅ **Ravana talks Tanglish.** Tamil and English mixed, the way friends talk (on Gemini; `CHAT_LANGUAGE=english` to turn off).
@@ -273,7 +273,7 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `KUMBHA_TAMIL_VOICE` | `ta-IN-PallaviNeural` | The voice for Kumbha's Tanglish replies |
 | `KUMBHA_BROWSER` | `brave` | Browser for "open the browser", websites and searches (brave, chrome, firefox, edge) |
 | `VOICE_WAKE` | `on` | Listen for "Hey Kumbha" / "Wake up, Kumbhakarna" in standby (`off` = hotkey only) |
-| `KUMBHA_HOTKEY` | `ctrl+alt+k` | The wake-up hotkey |
+| `KUMBHA_HOTKEY` | `ctrl+alt+k` | The wake-up hotkey (registered with Windows, so it works over admin windows too) |
 | `KUMBHA_UI` | `island` | `island` = tray, widget and the island at the top of the screen; `card` = the old full-screen card |
 | `ISLAND_TOP` | `10` | How far below the top of the screen the island sits (logical pixels) |
 | `FOLLOW_UP_S` | `20` | Seconds Kumbha waits for a follow-up before going back to standby |
@@ -281,7 +281,7 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `BARGE_IN` | `on` | Talking over Kumbha interrupts it (`off` to disable) |
 | `WHISPER_MODEL` | `medium.en` | Speech recognizer (`small.en` is faster but mishears more on an Indian accent) |
 | `KUMBHA_VOICE` | `edge` | `edge` (Microsoft's Indian neural voices, online), `stock` (Kokoro, offline) or `clone` (your trained voice) |
-| `EDGE_VOICE` | `en-IN-NeerjaNeural` | Kumbha's online voice (`en-IN-NeerjaExpressiveNeural`, `en-IN-PrabhatNeural`; Tamil: `ta-IN-PallaviNeural`, `ta-IN-ValluvarNeural`) |
+| `EDGE_VOICE` | `ta-IN-PallaviNeural` | Kumbha's online voice. The Tamil voice says Kumbhakarna and Ravana right (from Tamil script); the English ones (`en-IN-NeerjaNeural`, `en-IN-PrabhatNeural`) don't |
 | `KOKORO_VOICE` | `am_onyx` | Offline voice: `af_heart`, `am_michael`, `bm_george`, `hf_alpha`, `hm_omega`... |
 | `KUMBHA_ACCENT` | `names` | Offline voice: `names` = Indian names and Tanglish words with Tamil sounds; `indian` = English too (rough); `off` |
 | `VOICE_SPEED` | `1.0` | Speaking speed |
