@@ -467,7 +467,9 @@ class Speaker:
         self.last_played = 0.0  # when the last sentence finished playing
         self.last_tts: float | None = None  # seconds the last sentence took to make (the tray widget shows it)
         self.online = voice.ready()
+        self.made: queue.Queue = queue.Queue(maxsize=2)  # audio made and waiting to play
         threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._player, daemon=True).start()
 
     def use(self, voice: EdgeVoice | StockVoice | CloneVoice) -> None:
         """Speak with another voice from the next sentence on (switching characters)."""
@@ -507,32 +509,41 @@ class Speaker:
         sd.stop()
 
     def _worker(self) -> None:
+        """Makes each sentence's audio; the player thread plays it, so the next sentence is made while one plays."""
         while True:
             text = self.q.get()
-            gen = self.gen
+            gen, out = self.gen, None
             try:
-                if self.online:
+                if self.online and gen == self.gen:
                     t0 = time.perf_counter()
                     out = self.voice.synth(text)
                     if out is not None:
                         self.last_tts = time.perf_counter() - t0
                         log.debug("TTS %.1fs for %.1fs audio: %s", self.last_tts, len(out[0]) / out[1], text)
-                    if out is not None and gen == self.gen:
-                        if self.on_speaking:
-                            self.on_speaking()
-                        if self.on_audio:
-                            self.on_audio(mouth_frames(out[0], out[1]), MOUTH_DT, self.delay)
-                        self.recent.append(text)
-                        self.playing = True
-                        sd.play(*out)
-                        sd.wait()
             except Exception:  # keep the assistant alive if TTS hiccups
                 log.exception("Voice error while speaking: %s", text)
+            self.made.put((gen, text, out))
+
+    def _player(self) -> None:
+        while True:
+            gen, text, out = self.made.get()
+            try:
+                if out is not None and gen == self.gen:
+                    if self.on_speaking:
+                        self.on_speaking()
+                    if self.on_audio:
+                        self.on_audio(mouth_frames(out[0], out[1]), MOUTH_DT, self.delay)
+                    self.recent.append(text)
+                    self.playing = True
+                    sd.play(*out)
+                    sd.wait()
+            except Exception:
+                log.exception("Voice error while playing: %s", text)
             finally:
                 if self.playing:
                     self.last_played = time.monotonic()
                 self.playing = False
-                self.q.task_done()
+                self.q.task_done()  # wait() returns once every sentence said has been played or dropped
 
 
 # ---------- thinking ----------

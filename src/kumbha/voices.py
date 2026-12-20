@@ -1,5 +1,11 @@
 """Text-to-speech voices. KUMBHA_VOICE in .env picks one:
 
+  parler            AI4Bharat's Indic Parler-TTS on the GPU (local, Apache-2.0): Kumbha is "Jaya", Ravana a warm male
+                    voice; Tamil, Tanglish and English in one voice. Its server (kumbha/parler_server.py) runs with
+                    engines/parler/.venv and starts with the app; the Microsoft voices below speak while it warms up
+                    (under a minute) or if it fails. It needs about 3.3 GB of VRAM on top of the brain and the ears:
+                    on an 8 GB card (20 Dec) the overflow went to system RAM and the brain's first words took 13 s
+                    instead of 1 s, so it needs a bigger GPU (or a smaller brain) to be the default.
   edge   (default)  Microsoft's neural Indian-English voices (online, the same voices as Edge's Read Aloud):
                     EDGE_VOICE for Kumbha (en-IN-NeerjaNeural, Indian English), CHAT_EDGE_VOICE for Ravana
                     (ta-IN-ValluvarNeural: native Tamil, reads his Tamil words from Tamil script, English as Indian English). The reply text goes to Microsoft's voice service;
@@ -16,10 +22,13 @@ and a touch of room, so it sounds like a powerful machine. VOICE_FX=off gives th
 """
 
 import asyncio
+import atexit
 import io
 import logging
 import os
 import re
+import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -36,6 +45,9 @@ log = logging.getLogger(__name__)
 
 KOKORO_DIR = ROOT / "engines" / "kokoro"
 TTS_URL = "http://127.0.0.1:9880"
+PARLER_URL = f"http://127.0.0.1:{os.getenv('PARLER_PORT', '9881')}"
+PARLER_PY = ROOT / "engines" / "parler" / ".venv" / "Scripts" / "python.exe"
+PARLER_LOG = ROOT / "engines" / "parler_server.log"
 # Ultron effect: how much slower the audio plays (0.85 = pitch down ~2.8 semitones, formants too, so the
 # voice sounds bigger, not just lower) and how much faster to generate to keep the pace natural
 ULTRON_DEPTH = 0.85
@@ -200,6 +212,79 @@ class CloneVoice:
         return audio, sr
 
 
+def parler_up() -> bool:
+    try:
+        return requests.get(f"{PARLER_URL}/health", timeout=0.5).status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def start_parler() -> None:
+    """Start the Parler voice server (its own Python) unless one is already answering; it dies with the app."""
+    try:
+        requests.get(f"{PARLER_URL}/health", timeout=0.5)
+        return  # running (maybe still warming up)
+    except requests.RequestException:
+        pass
+    log.info("Starting the Parler voice server (log: %s)", PARLER_LOG)
+    proc = subprocess.Popen([str(PARLER_PY), "-I", str(Path(__file__).with_name("parler_server.py"))],
+                            stdout=PARLER_LOG.open("w", encoding="utf-8"), stderr=subprocess.STDOUT,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
+    atexit.register(lambda: subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True))
+
+
+class ParlerVoice:
+    """One character's voice from the local Parler server (`who`: kumbha or ravana). Until the server is warm, or
+    when it fails, `fallback` (a Microsoft voice) says the sentence."""
+
+    name = "parler"
+    RECHECK_S = 5  # how often a voice that isn't up yet asks the server again
+    KEEP_CHARS = 60  # short lines (fillers, "Okay, I won't.") are kept, so saying them again costs no GPU time
+    KEEP_MAX = 100
+
+    def __init__(self, who: str, fallback: "EdgeVoice") -> None:
+        self.who, self.fallback = who, fallback
+        self._up, self._checked = False, 0.0
+        self.kept: dict[str, tuple[np.ndarray, int]] = {}
+        self.label = f"Indic Parler-TTS, {who} (local GPU; {fallback.label} until it is ready)"
+
+    def ready(self) -> bool:
+        return True
+
+    def synth(self, text: str) -> tuple[np.ndarray, int] | None:
+        if not self._up and time.monotonic() - self._checked > self.RECHECK_S:
+            self._checked = time.monotonic()
+            self._up = parler_up()
+            if self._up:
+                log.info("Parler voice ready for %s", self.who)
+        if text in self.kept:
+            return self.kept[text]
+        if not self._up:
+            return self.fallback.synth(text)
+        try:
+            r = requests.post(f"{PARLER_URL}/tts", json={"text": text, "who": self.who}, timeout=30)
+            r.raise_for_status()
+            audio, sr = sf.read(io.BytesIO(r.content), dtype="float32")
+            if len(text) <= self.KEEP_CHARS and len(self.kept) < self.KEEP_MAX:
+                self.kept[text] = (audio, sr)
+            return audio, sr
+        except Exception as e:
+            log.warning("Parler voice failed (%s): the Microsoft voice speaks", str(e)[:160])
+            self._up, self._checked = False, time.monotonic()
+            return self.fallback.synth(text)
+
+    def prepare(self, lines: list[str]) -> None:
+        """Make these lines in the background once the server is warm: a filler made live would take the GPU
+        from the brain right when it is answering."""
+        def run() -> None:
+            while not parler_up():
+                time.sleep(self.RECHECK_S)
+            for line in lines:
+                if line not in self.kept:
+                    self.synth(line)
+        threading.Thread(target=run, daemon=True).start()
+
+
 _kokoro: Kokoro | None = None
 
 
@@ -221,28 +306,41 @@ def kokoro_chat_voice() -> StockVoice:
                       float(os.getenv("CHAT_VOICE_SPEED", "1.0")), "off", kokoro_model())
 
 
-def make_voice() -> EdgeVoice | StockVoice | CloneVoice:
+def edge_voice() -> EdgeVoice:
+    # Pallavi (Tamil) says the names right from Tamil script (SAY_AS); every English voice got them wrong
+    return EdgeVoice(os.getenv("EDGE_VOICE", "ta-IN-PallaviNeural").strip() or "ta-IN-PallaviNeural",
+                     float(os.getenv("VOICE_SPEED", "1.0")), kokoro_voice,
+                     tamil_voice=os.getenv("KUMBHA_TAMIL_VOICE", "ta-IN-PallaviNeural").strip() or None)
+
+
+def edge_chat_voice() -> EdgeVoice:
+    return EdgeVoice(os.getenv("CHAT_EDGE_VOICE", "ta-IN-ValluvarNeural").strip() or "ta-IN-ValluvarNeural",
+                     float(os.getenv("CHAT_VOICE_SPEED", "1.0")), kokoro_chat_voice)
+
+
+def make_voice() -> ParlerVoice | EdgeVoice | StockVoice | CloneVoice:
     load_dotenv(ROOT / ".env")
     kind = os.getenv("KUMBHA_VOICE", "edge").strip().lower()
-    if kind == "clone":
+    if kind == "parler" and PARLER_PY.exists():
+        start_parler()
+        voice = ParlerVoice("kumbha", edge_voice())
+    elif kind == "clone":
         voice = CloneVoice()
     elif kind == "stock":
         voice = kokoro_voice()
     else:
-        # Pallavi (Tamil) says the names right from Tamil script (SAY_AS); every English voice got them wrong
-        voice = EdgeVoice(os.getenv("EDGE_VOICE", "ta-IN-PallaviNeural").strip() or "ta-IN-PallaviNeural",
-                          float(os.getenv("VOICE_SPEED", "1.0")), kokoro_voice,
-                          tamil_voice=os.getenv("KUMBHA_TAMIL_VOICE", "ta-IN-PallaviNeural").strip() or None)
+        voice = edge_voice()
     log.info("Voice: %s", voice.label)
     return voice
 
 
-def make_chat_voice(base: EdgeVoice | StockVoice | CloneVoice) -> EdgeVoice | StockVoice:
-    """The chat character's own voice, a man's: Microsoft's Indian voice (CHAT_EDGE_VOICE) when Kumbha uses the
-    online voices, else Kokoro (CHAT_VOICE, plain, no effect)."""
-    if isinstance(base, EdgeVoice):
-        voice = EdgeVoice(os.getenv("CHAT_EDGE_VOICE", "ta-IN-ValluvarNeural").strip() or "ta-IN-ValluvarNeural",
-                          float(os.getenv("CHAT_VOICE_SPEED", "1.0")), kokoro_chat_voice)
+def make_chat_voice(base) -> ParlerVoice | EdgeVoice | StockVoice:
+    """The chat character's own voice, a man's: Parler's warm male voice when Kumbha uses Parler, Microsoft's
+    (CHAT_EDGE_VOICE) when he uses the online voices, else Kokoro (CHAT_VOICE, plain, no effect)."""
+    if isinstance(base, ParlerVoice):
+        voice = ParlerVoice("ravana", edge_chat_voice())
+    elif isinstance(base, EdgeVoice):
+        voice = edge_chat_voice()
     else:
         voice = kokoro_chat_voice()
     log.info("Chat voice: %s", voice.label)

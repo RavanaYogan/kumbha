@@ -481,6 +481,8 @@ class Engine:
         self.state("starting", "Loading the voice")
         voice = V.make_voice()
         self.voices = {"kumbha": voice, "chat": V.make_chat_voice(voice)}
+        if isinstance(voice, V.ParlerVoice):
+            voice.prepare(A.FILLERS + ["Okay, I won't.", "I'll leave it, then.", "Alright, talk to you later."])
         if voice.name == "clone" and not ensure_voice_server():
             self.state("starting", "Voice server failed - text replies only")
         self.speaker = A.Speaker(voice, on_speaking=lambda: self.state("speaking"),

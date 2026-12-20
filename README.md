@@ -286,7 +286,7 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `CHAT_IDLE_S` | `180` | Ravana's conversation mode: seconds of silence before he goes back to standby |
 | `BARGE_IN` | `on` | Talking over Kumbha interrupts it (`off` to disable) |
 | `WHISPER_MODEL` | `medium.en` | Speech recognizer (`small.en` is faster but mishears more on an Indian accent) |
-| `KUMBHA_VOICE` | `edge` | `edge` (Microsoft's Indian neural voices, online), `stock` (Kokoro, offline) or `clone` (your trained voice) |
+| `KUMBHA_VOICE` | `edge` | `edge` (Microsoft's Indian neural voices, online), `parler` (Indic Parler-TTS on the GPU, see below), `stock` (Kokoro, offline) or `clone` (your trained voice) |
 | `EDGE_VOICE` | `ta-IN-PallaviNeural` | Kumbha's online voice. The Tamil voice says Kumbhakarna and Ravana right (from Tamil script); the English ones (`en-IN-NeerjaNeural`, `en-IN-PrabhatNeural`) don't |
 | `KOKORO_VOICE` | `am_onyx` | Offline voice: `af_heart`, `am_michael`, `bm_george`, `hf_alpha`, `hm_omega`... |
 | `KUMBHA_ACCENT` | `names` | Offline voice: `names` = Indian names and Tanglish words with Tamil sounds; `indian` = English too (rough); `off` |
@@ -330,6 +330,16 @@ Delete the file to start fresh.
   On the free tier, Google may use this data to improve its products, so don't share anything you wouldn't want stored.
 - **Stays on your PC:** your audio, the voice, the memory database, the logs, the password and your contacts' numbers.
 - **The card's server** is reachable only from this PC, and only the card itself (with this run's token) can send it commands.
+
+## Optional: local Indic voices (Indic Parler-TTS)
+
+[AI4Bharat's Indic Parler-TTS](https://huggingface.co/ai4bharat/indic-parler-tts) (Apache-2.0) speaks Tamil, Tanglish and English in one natural voice, on your own GPU: Kumbha is "Jaya", Ravana a warm male voice.
+
+1. **Get access:** accept the model's terms on Hugging Face (it is gated) and log in: `hf auth login`.
+2. **Set up its own Python** in `engines/parler/.venv`: torch with CUDA 12.8, `transformers==4.46.1`, `protobuf>=5.29` and `parler-tts` from its GitHub repo.
+3. **Use it.** Set `KUMBHA_VOICE=parler`. Kumbha starts `src/kumbha/parler_server.py` (port 9881) and speaks with the Microsoft voices for the first minute while it warms up, or whenever it fails.
+
+It makes speech about 1.25x faster than it plays, one sentence at a time, so the first words of a reply come a few seconds later than with the Microsoft voices. It needs about 3.3 GB of VRAM besides the brain and the ears: on an 8 GB card the overflow goes to system RAM and the brain becomes about ten times slower, so use it with a bigger GPU or a smaller brain.
 
 ## Optional: your own cloned voice
 
@@ -430,7 +440,8 @@ src/kumbha/
   playback.py       telling the PC's own sound (videos, calls, Kumbha) from you
   hotkey.py         the system-wide hotkey (Windows RegisterHotKey)
   tamil.py          Tamil script to Tanglish, for what's shown on screen
-  voices.py         Microsoft's Indian voices, Kokoro voices, the voice effect, the cloned voice
+  voices.py         Microsoft's Indian voices, the Parler voices, Kokoro voices, the voice effect, the cloned voice
+  parler_server.py  the Indic Parler-TTS server (runs with engines/parler/.venv)
   accent.py         Indian names and Tanglish said with Tamil sounds (offline voice)
   ui/index.html     the card: HUD, chat, hologram (Three.js)
   ui/vendor/        Three.js, its add-ons, the face models (face.glb, face.obj)
