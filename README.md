@@ -286,7 +286,7 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `CHAT_IDLE_S` | `180` | Ravana's conversation mode: seconds of silence before he goes back to standby |
 | `BARGE_IN` | `on` | Talking over Kumbha interrupts it (`off` to disable) |
 | `WHISPER_MODEL` | `medium.en` | Speech recognizer (`small.en` is faster but mishears more on an Indian accent) |
-| `KUMBHA_VOICE` | `edge` | `edge` (Microsoft's Indian neural voices, online), `parler` (Indic Parler-TTS on the GPU, see below), `stock` (Kokoro, offline) or `clone` (your trained voice) |
+| `KUMBHA_VOICE` | `edge` | `edge` (Microsoft's Indian neural voices, online), `bulbul` (Sarvam AI, online, needs a key, see below), `parler` (Indic Parler-TTS on the GPU, see below), `stock` (Kokoro, offline) or `clone` (your trained voice) |
 | `EDGE_VOICE` | `ta-IN-PallaviNeural` | Kumbha's online voice. The Tamil voice says Kumbhakarna and Ravana right (from Tamil script); the English ones (`en-IN-NeerjaNeural`, `en-IN-PrabhatNeural`) don't |
 | `KOKORO_VOICE` | `am_onyx` | Offline voice: `af_heart`, `am_michael`, `bm_george`, `hf_alpha`, `hm_omega`... |
 | `KUMBHA_ACCENT` | `names` | Offline voice: `names` = Indian names and Tanglish words with Tamil sounds; `indian` = English too (rough); `off` |
@@ -330,6 +330,15 @@ Delete the file to start fresh.
   On the free tier, Google may use this data to improve its products, so don't share anything you wouldn't want stored.
 - **Stays on your PC:** your audio, the voice, the memory database, the logs, the password and your contacts' numbers.
 - **The card's server** is reachable only from this PC, and only the card itself (with this run's token) can send it commands.
+
+## Optional: Sarvam Bulbul voices
+
+[Sarvam AI's Bulbul](https://www.sarvam.ai/text-to-speech) voices speak Tamil, Tanglish and English like Indian speakers, about a second a sentence, with nothing on your GPU. It is paid per character (new accounts get free credit).
+
+1. Make a key at [dashboard.sarvam.ai](https://dashboard.sarvam.ai) and put it in `.env` as `SARVAM_API_KEY`.
+2. Set `KUMBHA_VOICE=bulbul`. `BULBUL_VOICE` is Kumbha's voice (default `kavitha`), `CHAT_BULBUL_VOICE` Ravana's (default `gokul_ta_narration`). Voices named `*_ta_*` (`gokul_ta_narration`, `vijay_ta_narration`, `aravind_ta_ads`) use `bulbul:v4-flash`; the others (`kavitha`, `priya`, `roopa`, `shruti`, `gokul`, `vijay`, `mani` ...) use `bulbul:v3`.
+
+The reply text goes to Sarvam. If it fails (no internet, no credit), the Microsoft voices speak for a minute before Bulbul is tried again.
 
 ## Optional: local Indic voices (Indic Parler-TTS)
 
@@ -440,7 +449,7 @@ src/kumbha/
   playback.py       telling the PC's own sound (videos, calls, Kumbha) from you
   hotkey.py         the system-wide hotkey (Windows RegisterHotKey)
   tamil.py          Tamil script to Tanglish, for what's shown on screen
-  voices.py         Microsoft's Indian voices, the Parler voices, Kokoro voices, the voice effect, the cloned voice
+  voices.py         Microsoft's Indian voices, Sarvam's Bulbul voices, the Parler voices, Kokoro voices, the voice effect, the cloned voice
   parler_server.py  the Indic Parler-TTS server (runs with engines/parler/.venv)
   accent.py         Indian names and Tanglish said with Tamil sounds (offline voice)
   ui/index.html     the card: HUD, chat, hologram (Three.js)

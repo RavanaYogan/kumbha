@@ -6,6 +6,10 @@
                     (under a minute) or if it fails. It needs about 3.3 GB of VRAM on top of the brain and the ears:
                     on an 8 GB card (20 Dec) the overflow went to system RAM and the brain's first words took 13 s
                     instead of 1 s, so it needs a bigger GPU (or a smaller brain) to be the default.
+  bulbul            Sarvam AI's Bulbul (online, needs SARVAM_API_KEY): Indian voices that speak Tamil, Tanglish and
+                    English natively, about a second a sentence. BULBUL_VOICE for Kumbha (kavitha), CHAT_BULBUL_VOICE
+                    for Ravana (gokul_ta_narration); voices named *_ta_* use bulbul:v4-flash, the rest bulbul:v3.
+                    The reply text goes to Sarvam; the Microsoft voices speak if it fails.
   edge   (default)  Microsoft's neural Indian-English voices (online, the same voices as Edge's Read Aloud):
                     EDGE_VOICE for Kumbha (en-IN-NeerjaNeural, Indian English), CHAT_EDGE_VOICE for Ravana
                     (ta-IN-ValluvarNeural: native Tamil, reads his Tamil words from Tamil script, English as Indian English). The reply text goes to Microsoft's voice service;
@@ -23,6 +27,7 @@ and a touch of room, so it sounds like a powerful machine. VOICE_FX=off gives th
 
 import asyncio
 import atexit
+import base64
 import io
 import logging
 import os
@@ -181,6 +186,40 @@ class EdgeVoice:
             return self._fallback.synth(text)
 
 
+class BulbulVoice:
+    """Sarvam AI's Bulbul voices over their REST API; `fallback` (a Microsoft voice) speaks if it fails."""
+
+    name = "bulbul"
+    URL = "https://api.sarvam.ai/text-to-speech"
+    TIMEOUT_S = 8
+    REST_S = 60  # after a failure, the fallback speaks for this long before Bulbul is tried again
+
+    def __init__(self, speaker: str, key: str, fallback: "EdgeVoice") -> None:
+        self.speaker, self.key, self.fallback = speaker, key, fallback
+        self.model = "bulbul:v4-flash" if "_ta_" in speaker else "bulbul:v3"  # v4-flash's only Tamil voices are *_ta_*
+        self._resting_until = 0.0
+        self.label = f"{speaker} (Sarvam {self.model}, online)"
+
+    def ready(self) -> bool:
+        return True
+
+    def synth(self, text: str) -> tuple[np.ndarray, int] | None:
+        if time.monotonic() < self._resting_until:
+            return self.fallback.synth(text)
+        try:
+            r = requests.post(self.URL, headers={"api-subscription-key": self.key}, timeout=self.TIMEOUT_S,
+                              json={"text": text[:1500], "target_language_code": "ta-IN", "speaker": self.speaker,
+                                    "model": self.model})
+            if r.status_code != 200:  # the body never holds the key, but keep it short in the log
+                raise RuntimeError(f"HTTP {r.status_code}: {r.text[:160]}")
+            audio, sr = sf.read(io.BytesIO(base64.b64decode(r.json()["audios"][0])), dtype="float32")
+            return (audio.mean(axis=1) if audio.ndim > 1 else audio), sr
+        except Exception as e:
+            log.warning("Bulbul voice failed (%s): the Microsoft voice speaks for a minute", str(e)[:200])
+            self._resting_until = time.monotonic() + self.REST_S
+            return self.fallback.synth(text)
+
+
 class CloneVoice:
     """My trained voice, served by GPT-SoVITS api_v2 on port 9880."""
 
@@ -318,10 +357,13 @@ def edge_chat_voice() -> EdgeVoice:
                      float(os.getenv("CHAT_VOICE_SPEED", "1.0")), kokoro_chat_voice)
 
 
-def make_voice() -> ParlerVoice | EdgeVoice | StockVoice | CloneVoice:
+def make_voice() -> BulbulVoice | ParlerVoice | EdgeVoice | StockVoice | CloneVoice:
     load_dotenv(ROOT / ".env")
     kind = os.getenv("KUMBHA_VOICE", "edge").strip().lower()
-    if kind == "parler" and PARLER_PY.exists():
+    if kind == "bulbul" and os.getenv("SARVAM_API_KEY", "").strip():
+        voice = BulbulVoice(os.getenv("BULBUL_VOICE", "kavitha").strip() or "kavitha",
+                            os.getenv("SARVAM_API_KEY", "").strip(), edge_voice())
+    elif kind == "parler" and PARLER_PY.exists():
         start_parler()
         voice = ParlerVoice("kumbha", edge_voice())
     elif kind == "clone":
@@ -334,10 +376,13 @@ def make_voice() -> ParlerVoice | EdgeVoice | StockVoice | CloneVoice:
     return voice
 
 
-def make_chat_voice(base) -> ParlerVoice | EdgeVoice | StockVoice:
+def make_chat_voice(base) -> BulbulVoice | ParlerVoice | EdgeVoice | StockVoice:
     """The chat character's own voice, a man's: Parler's warm male voice when Kumbha uses Parler, Microsoft's
     (CHAT_EDGE_VOICE) when he uses the online voices, else Kokoro (CHAT_VOICE, plain, no effect)."""
-    if isinstance(base, ParlerVoice):
+    if isinstance(base, BulbulVoice):
+        voice = BulbulVoice(os.getenv("CHAT_BULBUL_VOICE", "gokul_ta_narration").strip() or "gokul_ta_narration",
+                            base.key, edge_chat_voice())
+    elif isinstance(base, ParlerVoice):
         voice = ParlerVoice("ravana", edge_chat_voice())
     elif isinstance(base, EdgeVoice):
         voice = edge_chat_voice()
