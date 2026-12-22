@@ -387,3 +387,7 @@ Built on free and open-source projects:
   [keyboard](https://github.com/boppreh/keyboard) (MIT), [sounddevice](https://github.com/spatialaudio/python-sounddevice) (MIT)
 
 The character model in `src/kumbha/ui/vendor/face.glb` is a third-party download. Check its licence before sharing or publishing this project.
+
+## No scraping or AI training
+
+Scraping this repository, mirroring it onto directory or aggregator sites, or using its code, text or images to train AI models is not permitted. All rights are reserved; see [LICENSE](LICENSE).
