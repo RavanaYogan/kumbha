@@ -457,6 +457,13 @@ def clean_for_speech(t: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+def voiced(audio: np.ndarray, sr: int) -> tuple[float, float]:
+    """When the voice starts in this audio and how long it goes on, in seconds (without the silence around it)."""
+    level = np.abs(audio if audio.ndim == 1 else audio.mean(axis=1))
+    loud = np.flatnonzero(level > 0.03 * (level.max() if len(level) else 0))
+    return (float(loud[0] / sr), float((loud[-1] - loud[0]) / sr)) if len(loud) else (0.0, len(level) / sr)
+
+
 def mouth_frames(audio: np.ndarray, sr: int, dt: float = MOUTH_DT) -> list[list[float]]:
     """Mouth shape per 40 ms frame, each 0..1: [open, round, wide].
 
@@ -494,11 +501,12 @@ def output_delay() -> float:
 class Speaker:
     """Turns sentences into speech on a background thread and plays them in order."""
 
-    def __init__(self, voice: EdgeVoice | StockVoice | CloneVoice, on_speaking=None, on_audio=None) -> None:
+    def __init__(self, voice: EdgeVoice | StockVoice | CloneVoice, on_speaking=None, on_audio=None, on_line=None) -> None:
         self.voice = voice
         self.q: queue.Queue = queue.Queue()
         self.on_speaking = on_speaking
         self.on_audio = on_audio  # called with (mouth frames, dt, delay) right before each sentence plays
+        self.on_line = on_line  # called with (sentence, seconds until its first word, seconds it's spoken for)
         self.delay = output_delay()
         self.gen = 0  # bumped by stop() so in-flight sentences are dropped
         self.playing = False  # True while audio is coming out of the speakers
@@ -567,6 +575,9 @@ class Speaker:
         while True:
             gen, text, out = self.made.get()
             try:
+                if self.on_line and gen == self.gen:  # a sentence without audio is still shown
+                    first, length = voiced(*out) if out is not None else (0.0, 0.07 * len(text))
+                    self.on_line(text, round(first + self.delay, 3), round(length, 3))
                 if out is not None and gen == self.gen:
                     if self.on_speaking:
                         self.on_speaking()

@@ -496,7 +496,9 @@ class Engine:
         if voice.name == "clone" and not ensure_voice_server():
             self.state("starting", "Voice server failed - text replies only")
         self.speaker = A.Speaker(voice, on_speaking=lambda: self.state("speaking"),
-                                 on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay))
+                                 on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay),
+                                 on_line=lambda text, start, length: self.hub.emit(
+                                     type="line", text=tamil.to_tanglish(text), start=start, length=length))
         self.tools = T.Tools(say=self.speaker.say, notify=self.hub.emit, ask_password=self.ask_password,
                              ask_yes=self.ask_yes)
         self.state("starting", "Loading the ears")
@@ -705,7 +707,9 @@ class Engine:
 
 
 class ChatTools:
-    """The chat character's tools: every action Kumbha has, and handing the conversation to Kumbha."""
+    """The chat character's tools: Kumbha's actions except looking at the screen, and handing over to Kumbha."""
+
+    KUMBHA_ONLY = {"look_at_screen"}  # the owner's choice: Ravana never sees the screen
 
     SWITCH = types.FunctionDeclaration(
         name="switch_to_kumbha", parameters_json_schema={"type": "object", "properties": {}},
@@ -725,9 +729,14 @@ class ChatTools:
 
     def __init__(self, tools: T.Tools, hand_over, said: str) -> None:
         self.tools, self.hand_over, self.said = tools, hand_over, said
-        self.declarations = [*tools.declarations, self.SWITCH]
+        self.declarations = [d for d in tools.declarations if d.name not in self.KUMBHA_ONLY]
+        if self.ASKED.search(said):  # offered on every turn, he tried to hand over on plain questions too
+            self.declarations.append(self.SWITCH)
 
     def run(self, name: str, args: dict) -> dict:
+        if name in self.KUMBHA_ONLY:
+            return {"ok": False, "summary": "Only Kumbha looks at the screen", "error": "You can't see the screen, only "
+                    "Kumbha can. Tell them to ask Kumbha."}
         if name != self.SWITCH.name:
             return self.tools.run(name, args)
         if not self.ASKED.search(self.said):

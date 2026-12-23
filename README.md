@@ -79,7 +79,8 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
   Tanglish words with Tamil sounds (Ravana is RAA-va-na, not ra-VAA-na).
 - ✅ **Ravana talks Tanglish or English.** Say "talk in English" or "Tanglish-la pesu", or use the English switch in the tray;
   the choice is remembered.
-- ✅ **Ravana works the computer too.** He has the same actions as Kumbha, with the same password and "are you sure" checks.
+- ✅ **Ravana works the computer too.** He has the same actions as Kumbha, except looking at the screen, with the
+  same password and "are you sure" checks.
 - ✅ **Ignores the PC's own sound.** A video, a call or a voice sample saying "Kumbhakarna is awake" no longer wakes
   him or gets answered: when the speakers were playing, what they played (recorded from the sound card's "Stereo
   Mix" input) is transcribed too, and words that match are ignored. You talking over a video still counts.
@@ -332,7 +333,7 @@ Delete the file to start fresh.
 - **With Ollama, Kumbha's commands never leave your PC.** Ravana's conversations always go to Gemini.
 - **Sent to Google Gemini:** your words (typed, or transcribed on your PC), the recent conversation and the related memories.
   On the free tier, Google may use this data to improve its products, so don't share anything you wouldn't want stored.
-- **Looking at the screen:** only when you ask about it, a screenshot goes to Gemini with your question; nothing is
+- **Looking at the screen:** only Kumbha can, never Ravana, and only when you ask about it: a screenshot goes to Gemini with your question; nothing is
   saved. Kumbha won't read out passwords or codes it sees. `KUMBHA_SCREEN=off` in `.env` turns it off.
 - **Stays on your PC:** your audio, the voice, the memory database, the logs, the password and your contacts' numbers.
 - **The card's server** is reachable only from this PC, and only the card itself (with this run's token) can send it commands.

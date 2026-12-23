@@ -146,29 +146,17 @@
   }
   wave();
 
-  // his reply, typed word by word at about talking speed (faster when he's far ahead, or has finished talking)
-  let waiting = "", typer = null, ended = false, lineEnd = 0;
+  // his reply, typed word by word in step with his voice: each sentence comes when its audio starts
+  let waiting = [], typer = null, ended = false, lineEnd = 0;
   function clearWords() {
     clearTimeout(typer); clearTimeout(subTimer);
-    waiting = ""; typer = null; ended = false; lineEnd = 0;
+    waiting = []; typer = null; ended = false; lineEnd = 0;
     $("sub").replaceChildren(); $("sub").classList.remove("typing");
   }
-  function typeNext(late = false) {
-    typer = null;
-    const sub = $("sub"), m = waiting.match(/^(\s*)(\S+)(\s?)/);
-    if (!m) {
-      if (ended) {
-        sub.classList.remove("typing");
-        clearTimeout(subTimer);
-        subTimer = setTimeout(() => { clearWords(); size(); }, 5000);
-      }
-      return;
-    }
-    if (!m[3] && !ended && !late) { typer = setTimeout(() => typeNext(true), 300); return; }  // the rest of the word may follow
-    waiting = waiting.slice(m[1].length + m[2].length);
-    if (m[1] && sub.childNodes.length) sub.append(" ");
-    const word = document.createElement("span");
-    word.textContent = m[2];
+  function addWord(text) {
+    const sub = $("sub"), word = document.createElement("span");
+    if (sub.childNodes.length) sub.append(" ");
+    word.textContent = text;
     sub.append(word);
     sub.classList.add("typing");
     size();
@@ -176,8 +164,14 @@
       lineEnd = sub.scrollHeight;
       sub.scrollTo({ top: lineEnd, behavior: "smooth" });
     }
-    const behind = waiting.length;
-    typer = setTimeout(typeNext, ended ? 45 : (130 + 32 * m[2].length) * (behind > 300 ? .6 : 1));
+  }
+  function typeNext() {
+    clearTimeout(typer); typer = null;
+    while (waiting.length && waiting[0].at <= performance.now()) addWord(waiting.shift().text);
+    if (waiting.length) { typer = setTimeout(typeNext, waiting[0].at - performance.now()); return; }
+    clearTimeout(subTimer);
+    if (ended) $("sub").classList.remove("typing");
+    subTimer = setTimeout(() => { clearWords(); size(); }, 5000);
   }
 
   const handlers = {
@@ -190,18 +184,25 @@
     character(ev) { document.documentElement.dataset.who = ev.who; },
     settings(ev) { subtitles = !!ev.subtitles; if (!subtitles) clearWords(); size(); },
     user() { clearWords(); size(); },
-    delta(ev) {  // the newest words (only with subtitles on)
+    line(ev) {  // the sentence he starts saying now (only with subtitles on)
       if (!subtitles) return;
       clearTimeout(subTimer);
-      if (ended && !waiting) clearWords();  // a new reply, not more of the last one
+      if (ended && !waiting.length) clearWords();  // a new reply, not more of the last one
       ended = false;
-      waiting += ev.text;
-      if (!typer) typeNext();
+      for (const w of waiting) w.at = 0;  // words still left of the sentence before: all at once, none lost
+      const words = ev.text.split(/\s+/).filter(Boolean), begin = performance.now() + ev.start * 1000;
+      const total = words.reduce((n, w) => n + w.length + 1, 0);
+      let before = 0;
+      for (const text of words) {
+        waiting.push({ text, at: begin + ev.length * 1000 * before / total });
+        before += text.length + 1;
+      }
+      typeNext();
     },
-    done() { ended = true; if (!typer) typeNext(); },
+    done() { ended = true; if (!waiting.length) typeNext(); },
     level(ev) { if (state === "listening") mic = Math.min(1, Math.max(0, (ev.db - 6) / 30)); },
     mouth(ev) { mouthEnv = { frames: ev.frames, dt: ev.dt * 1000, start: performance.now() + (ev.delay || 0) * 1000 }; },
-    interrupted() { mouthEnv = null; waiting = ""; },
+    interrupted() { mouthEnv = null; waiting = []; },
     password(ev) {  // a risky action: the capsule's text box becomes a password field until it's answered
       pwFor = ev.what || null;
       const box = $("input");
@@ -253,7 +254,7 @@
     if (demo === "listening") setInterval(() => handlers.level({ db: 10 + Math.random() * 24 }), 100);
     if (demo === "speaking") setInterval(() => handlers.mouth({ frames: [[.3], [.8], [1], [.6], [.9], [.2], [.7], [.4], [0], [.6]], dt: .08, delay: 0 }), 800);
     if (demo === "typing") startTyping();
-    if (demo === "speaking" || demo === "subs") handlers.delta({ text: "Done, Master. Spotify's open and the volume is at thirty." });
+    if (demo === "speaking" || demo === "subs") handlers.line({ start: .1, length: 4, text: "Done, Master. Spotify's open and the volume is at thirty." });
   } else {
     connect();
   }
