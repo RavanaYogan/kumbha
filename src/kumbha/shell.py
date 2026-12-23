@@ -368,6 +368,8 @@ class Tray:
                  checked=lambda _: self.controls.get("kumbha")),
             item("Ravana", lambda: self.controls.set("ravana", not self.controls.get("ravana")),
                  checked=lambda _: self.controls.get("ravana"), enabled=lambda _: self.controls.ravana_possible()),
+            item("Ravana in English", lambda: self.controls.set("english", not self.controls.get("english")),
+                 checked=lambda _: self.controls.get("english"), enabled=lambda _: self.controls.ravana_possible()),
             item("Start with Windows", lambda: self.controls.set("autostart", not self.controls.get("autostart")),
                  checked=lambda _: self.controls.get("autostart")),
             pystray.Menu.SEPARATOR,

@@ -5,7 +5,7 @@ It is named after Kumbhakarna, Ravana's giant brother from the Ramayana, who sle
 Say "Hey Kumbha" or "Wake up, Kumbhakarna" (or press a hotkey) and give a command: Kumbha carries it out and confirms out loud. It works your PC (apps, volume,
 windows, timers, phone calls and more), remembers what you ask it to, and shows itself as a hologram on a
 full-screen card. Kumbha is the commander. A second character, **Ravana**, is a calm, human-like chat assistant
-with a man's voice: switch to him for questions, doubts and conversation, and back to Kumbha for commands.
+with a man's voice: switch to him for questions, doubts and conversation. He can carry out commands too.
 
 Kumbha runs fully offline on a local model (Qwen3 4B through Ollama); without it he uses Google's Gemini on its free tier.
 Ravana talks through Gemini with his own free key. Speech recognition, voices and memory always run on your own PC.
@@ -37,7 +37,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 **Two characters**
 - ✅ **Kumbhakarna, "Kumbha" for short (commander):** the red hologram face; works the PC.
 - ✅ **Ravana (chat):** brief, calm, human-like replies in a man's voice; clears up doubts, explains things and remembers
-  what you tell him in his own memory. He doesn't touch the PC. He shows as the blue hologram face with a white crown and small white earrings.
+  what you tell him in his own memory. He can work the PC too, when you ask him. He shows as the blue hologram face with a white crown and small white earrings.
 - ✅ **Switching** by voice or typing: "switch to Ravana", "to Ravana", "Ravana", "conversation mode", "chat mode" → Ravana;
   "hey Kumbha", "wake up, Kumbhakarna", "switch back" → Kumbha; "switch" swaps. "Hey Kumbha, open Notepad" switches and does it in one go.
 - ✅ **Follow-ups.** After an answer Kumbha keeps listening for a few seconds, so you can give the next command.
@@ -77,7 +77,9 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
   so Kumbhakarna and Ravana are said right (the Indian English voices cut and stressed them wrong). The reply text goes to Microsoft's voice service; set `KUMBHA_VOICE=stock` to keep everything offline.
 - ✅ **Offline voice.** Kokoro on the CPU, used when the online voice can't be reached. It says Indian names and
   Tanglish words with Tamil sounds (Ravana is RAA-va-na, not ra-VAA-na).
-- ✅ **Ravana talks Tanglish.** Tamil and English mixed, the way friends talk (on Gemini; `CHAT_LANGUAGE=english` to turn off).
+- ✅ **Ravana talks Tanglish or English.** Say "talk in English" or "Tanglish-la pesu", or use the English switch in the tray;
+  the choice is remembered.
+- ✅ **Ravana works the computer too.** He has the same actions as Kumbha, with the same password and "are you sure" checks.
 - ✅ **Ignores the PC's own sound.** A video, a call or a voice sample saying "Kumbhakarna is awake" no longer wakes
   him or gets answered: when the speakers were playing, what they played (recorded from the sound card's "Stereo
   Mix" input) is transcribed too, and words that match are ignored. You talking over a video still counts.
@@ -266,7 +268,7 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `CHAT_NAME` | `Ravana` | The chat character's name (also what you say to switch to him) |
 | `CHAT_EDGE_VOICE` | `ta-IN-ValluvarNeural` | Ravana's online voice (native Tamil; reads his Tamil words from Tamil script) |
 | `CHAT_VOICE` | `am_michael` | Ravana's offline (Kokoro) voice (men: `am_michael`, `bm_george`, `hm_omega`...) |
-| `CHAT_LANGUAGE` | `tanglish` | Ravana talks Tanglish (Tamil and English mixed, in English letters); `english` for English only |
+| `CHAT_LANGUAGE` | `tanglish` | Ravana's language until you pick one by voice or in the tray: `tanglish` (Tamil and English mixed, shown in English letters) or `english` |
 | `CHAT_GEMINI_MODELS` | `gemini-3.1-flash-lite,...` | Ravana's Gemini models, tried in turn |
 | `USER_NAME` | (empty) | Your name (Ravana uses it) |
 | `KUMBHA_TITLE` | `Master` | How Kumbha addresses you ("Welcome back, Master.") |

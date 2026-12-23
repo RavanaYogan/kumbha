@@ -25,8 +25,8 @@
           transition: all .5s var(--spring); }
   #face iframe { position: absolute; left: 50%; top: 50%; width: 220px; height: 220px; border: 0; pointer-events: none;
                  transform: translate(-50%, -50%) scale(calc(124 * var(--k) / 220)); transition: transform .5s var(--spring); }
-  #island.capsule #face { left: calc(6 * var(--u)); top: calc(6 * var(--u)); width: calc(28 * var(--u)); height: calc(28 * var(--u));
-                          transform: none; border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(var(--rgb), .6); }
+  #island.capsule #face { left: calc(12 * var(--u)); top: 50%; width: calc(28 * var(--u)); height: calc(28 * var(--u));
+                          transform: translateY(-50%); border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(var(--rgb), .6); }
   #island.capsule #face iframe { transform: translate(-50%, -50%) scale(calc(40 * var(--k) / 220)); }
   /* waveform under the face: your voice while he listens, his while he talks, a ripple while he thinks */
   #bars { position: absolute; left: 50%; top: calc(140 * var(--u)); transform: translateX(-50%); display: flex;
@@ -37,7 +37,7 @@
   #island[data-state="thinking"] #bars i { animation: think 1.1s ease-in-out infinite; }
   @keyframes think { 50% { height: calc(16 * var(--u)); opacity: .5; } }
   /* subtitles (a switch in the tray widget): his words in the capsule, beside the face; up to three lines */
-  #sub { position: absolute; left: calc(44 * var(--u)); top: calc(9 * var(--u)); width: calc(var(--capw) - 60 * var(--u));
+  #sub { position: absolute; left: calc(50 * var(--u)); top: calc(9 * var(--u)); width: calc(var(--capw) - 68 * var(--u));
          font-size: calc(13.5 * var(--u)); line-height: calc(19 * var(--u)); color: #ececec; opacity: 0; pointer-events: none;
          max-height: calc(57 * var(--u)); overflow: hidden; transition: opacity .2s; }
   #island.subs #sub { opacity: 1; transition-delay: .25s; }
@@ -50,7 +50,7 @@
   #pen:hover { background: rgba(var(--rgb), .35); }
   #pen svg { width: calc(13 * var(--u)); height: calc(13 * var(--u)); }
   /* the text box inside the typing capsule */
-  form { position: absolute; left: calc(44 * var(--u)); right: calc(42 * var(--u)); top: 0; height: calc(40 * var(--u));
+  form { position: absolute; left: calc(50 * var(--u)); right: calc(42 * var(--u)); top: 0; height: calc(40 * var(--u));
          display: flex; align-items: center; opacity: 0; pointer-events: none; transition: opacity .15s; }
   #island.typing form { opacity: 1; pointer-events: auto; transition-delay: .2s; }
   input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: #fff; font: inherit; }

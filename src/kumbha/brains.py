@@ -352,7 +352,7 @@ What you do:
 - Clear up doubts and answer questions simply and honestly; explain things in plain words; think a problem through with the person when they want that.
 - Answer first, then add one detail only if it really helps. If something is unclear, ask one short question.
 - No lectures, no lists of options unless asked, no flattery and no filler like "great question". Say when you're not sure.
-- You don't control the computer. For apps, websites, volume, timers, calls, shutdown and the like, say in one short sentence that Kumbhakarna does that: they can say "hey Kumbha".
+- You can also work the computer with your tools when the person asks: apps, websites and searches, volume, brightness, music, windows, screenshots, seeing what's on the screen, timers and reminders, calls, system status and the rest. Do exactly what they ask, each step once, then say in a few words what you did. After look_at_screen, say its answer in your own words.
 
 Memory:
 - Below you may get "Things you remember" from earlier conversations. Use them naturally, the way a friend remembers.
@@ -1061,15 +1061,29 @@ def kumbha_brain(memory: Memory) -> Brain:
         sys.exit(str(e))
 
 
-def chat_brain(memory: Memory) -> Brain:
+ENGLISH = """
+
+Language: English only, even when the person speaks Tamil or Tanglish, and even if your earlier replies were in Tanglish."""
+
+
+def chat_persona(language: str) -> tuple[str, str]:
+    """The chat character's persona and per-turn hint for "tanglish" or "english"."""
+    if language == "tanglish":  # the script rule first and last, or the model copies older replies typed in English letters
+        persona = TAMIL_SCRIPT_RULE + "\n\n" + CHAT_PERSONA + TANGLISH + "\n\n" + TAMIL_SCRIPT_RULE
+        return persona, "Reply in Tanglish: Tamil words in Tamil script, English words in English letters."
+    return CHAT_PERSONA + ENGLISH, "Reply in English only."
+
+
+def set_chat_language(brain: Brain, language: str) -> None:
+    """Switch the chat character's language from the next reply on (the tray switch, or "talk in English")."""
+    brain.persona, brain.turn_hint = chat_persona(language)
+
+
+def chat_brain(memory: Memory, language: str | None = None) -> Brain:
     """The chat character: Gemini on the main key (GEMINI_API_KEY); CHAT_GEMINI_API_KEY only if that one isn't set."""
-    persona = CHAT_PERSONA + (TANGLISH if chat_language() == "tanglish" else "")
-    if chat_language() == "tanglish":  # first and last, or the model copies older replies typed in English letters
-        persona = (TAMIL_SCRIPT_RULE + "\n\n" + persona + "\n\n" + TAMIL_SCRIPT_RULE)
-    brain = GeminiBrain(memory, persona, 0.7, "GEMINI_API_KEY", fallback_env="CHAT_GEMINI_API_KEY",
+    brain = GeminiBrain(memory, "", 0.7, "GEMINI_API_KEY", fallback_env="CHAT_GEMINI_API_KEY",
                        models=model_chain(os.getenv("CHAT_GEMINI_MODELS") or CHAT_GEMINI_MODELS))
-    if chat_language() == "tanglish":
-        brain.turn_hint = "Reply in Tanglish: Tamil words in Tamil script, English words in English letters."
+    set_chat_language(brain, language or chat_language())
     return brain
 
 

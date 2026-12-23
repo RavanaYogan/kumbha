@@ -224,6 +224,8 @@ class Engine:
         self.asking = False  # waiting for the password or a yes: barge-in is paused
         self.secret: str | None = None  # a password typed in the card
         self.who = "kumbha"  # who answers: "kumbha" (commands) or "chat" (the conversation character)
+        self.chat_language = B.chat_language()  # "tanglish" or "english" (the widget switch, or "talk in English")
+        self.on_setting = lambda key, on: None  # Controls saves a switch changed by voice
         self.brains: dict[str, B.Brain] = {}
         self.voices: dict = {}
 
@@ -287,6 +289,11 @@ class Engine:
         self.ravana_on = on
         if not on and self.who == "chat" and self.speaker:
             self.switch("kumbha")
+
+    def set_chat_language(self, language: str) -> None:
+        self.chat_language = language
+        if "chat" in self.brains:
+            B.set_chat_language(self.brains["chat"], language)
 
     def chat_ready(self) -> bool:
         """The chat character can be switched to: switched on in the tray and his brain loaded."""
@@ -475,7 +482,7 @@ class Engine:
         if B.LOCAL_ONLY:  # one local brain answers everything (Gemini only for hard questions)
             log.info("LOCAL_ONLY: %s answers everything; %s starts switched off", brain.label, B.chat_name())
         try:  # the chat character: Gemini and his own memory file (switched on and off in the tray)
-            self.brains["chat"] = B.chat_brain(B.Memory(B.CHAT_DB_FILE, who=B.chat_name()))
+            self.brains["chat"] = B.chat_brain(B.Memory(B.CHAT_DB_FILE, who=B.chat_name()), self.chat_language)
         except RuntimeError as e:
             log.warning("Chat character unavailable: %s", e)
         self.state("starting", "Loading the voice")
@@ -610,6 +617,16 @@ class Engine:
                 self.hub.emit(type="done")
                 text = rest or None
                 continue
+            language = A.parse_language(text)
+            if language:  # "talk in English" / "Tanglish-la pesu": Ravana's language, kept in settings
+                self.hub.emit(type="user", text=tamil.to_tanglish(text))
+                log.info("You: %s", text)
+                self.on_setting("english", language == "english")
+                self.speaker.say("Okay, I'll talk in English now." if language == "english" else "சரி, இனிமே Tanglish-ல பேசறேன்.")
+                self.speaker.wait()
+                self.hub.emit(type="done")
+                text = None
+                continue
             if A.SLEEP_WORDS.search(text):
                 self.hub.emit(type="user", text=text)
                 log.info("You: %s", text)
@@ -647,7 +664,7 @@ class Engine:
                     on_text=lambda p: show(shown.feed(p)),
                     on_thought=self.thought,
                     on_remember=lambda f: self.hub.emit(type="remembered", text=f),
-                    tools=self.tools if self.who == "kumbha" else None,  # only Kumbha touches the computer
+                    tools=self.tools,  # both work the computer; risky actions still ask first (tools.Tools.run)
                     on_action=lambda name, r: self.hub.emit(type="action", ok=bool(r.get("ok")),
                                                             text=r.get("summary") or r.get("error") or name))
         except Exception as e:  # e.g. rate limit, no credits or no internet; keep the loop alive
@@ -851,14 +868,17 @@ class Controls:
     """The tray's switches and what the widget shows: Kumbha on/off (the hotkey with it), subtitles, Ravana, and
     start with Windows. Switches are kept in data/settings.json."""
 
-    KEYS = ("kumbha", "subtitles", "ravana", "autostart")
+    KEYS = ("kumbha", "subtitles", "ravana", "english", "autostart")
     LABEL = {"off": "Off", "starting": "Starting up", "waking": "Awake", "listening": "Listening", "thinking": "Thinking",
              "speaking": "Speaking", "error": "Something went wrong (see the log)"}
 
     def __init__(self, hub: Hub, engine: Engine) -> None:
         from kumbha import shell
         self.shell, self.hub, self.engine = shell, hub, engine
-        self.values = shell.load_settings({"kumbha": True, "subtitles": True, "ravana": not B.LOCAL_ONLY})
+        self.values = shell.load_settings({"kumbha": True, "subtitles": True, "ravana": not B.LOCAL_ONLY,
+                                           "english": B.chat_language() == "english"})
+        engine.chat_language = "english" if self.values["english"] else "tanglish"
+        engine.on_setting = self.set
         self.island = self.widget = self.tray = self.server = None
         self.hotkey_id: H.GlobalHotkey | None = None
         engine.ravana_on = self.values["ravana"]
@@ -895,6 +915,8 @@ class Controls:
                 self.engine.set_ravana(on)
             elif key == "subtitles":
                 self.hub.emit(type="settings", subtitles=on)
+            elif key == "english":
+                self.engine.set_chat_language("english" if on else "tanglish")
         self._show_tray()
         if self.tray:
             self.tray.icon.update_menu()
@@ -923,7 +945,7 @@ class Controls:
             if phase in ("listening", "thinking", "speaking") and self.engine.who == "chat":
                 text += f" ({B.chat_name()})"
         return {"kumbha": self.values["kumbha"], "subtitles": self.values["subtitles"], "ravana": self.values["ravana"],
-                "ravana_possible": self.ravana_possible(), "autostart": self.get("autostart"), "hotkey": pretty_key(HOTKEY),
+                "english": self.values["english"], "ravana_possible": self.ravana_possible(), "autostart": self.get("autostart"), "hotkey": pretty_key(HOTKEY),
                 "chat_name": B.chat_name(), "status": text, "parts": self.engine.health(), "version": "Kumbha 0.2"}
 
     def _on_event(self, ev: dict) -> None:

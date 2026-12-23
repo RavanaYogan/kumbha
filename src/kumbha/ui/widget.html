@@ -71,6 +71,8 @@
   <div class="group">
     <div class="row"><div class="text"><b id="ravana-name">Ravana</b><small id="ravana-note">Chat character, on Gemini</small></div>
       <button class="sw" id="ravana" role="switch" aria-checked="false" aria-label="Ravana on"></button></div>
+    <div class="row"><div class="text"><b>English</b><small>Off: he talks Tanglish. Or say "talk in English"</small></div>
+      <button class="sw" id="english" role="switch" aria-checked="false" aria-label="Ravana talks English"></button></div>
   </div>
 
   <footer><span id="version"></span><button id="quit">Quit Kumbha</button></footer>
@@ -108,7 +110,7 @@
       else if (r.status === 403) location.reload();  // the app restarted: new token
     } catch { $("status").textContent = "The app isn't answering"; }
   }
-  const KEYS = ["kumbha", "subtitles", "ravana"];
+  const KEYS = ["kumbha", "subtitles", "ravana", "english"];
   for (const k of KEYS) {
     $(k).onclick = async () => {
       const on = $(k).getAttribute("aria-checked") !== "true";

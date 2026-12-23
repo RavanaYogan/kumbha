@@ -141,6 +141,26 @@ def wake_rest(text: str) -> str | None:
     return text[m.end():].strip() if m else None
 
 
+LANGUAGE_ASK = re.compile(r"\b(?:talk|speak|reply|answer|switch)\b(?:\s+\w+){0,3}?\s+(english|tanglish|tamil)\b"
+                          r"|\b(english|tanglish|tamil)[\s-]*(?:la|le|lae|il)\s+(?:pesu|pesunga|pesuda|pesu da|talk|speak)\b", re.I)
+LANGUAGE_QUESTION = re.compile(r"^\s*(how|what|why|which|when)\b", re.I)
+
+
+def parse_language(text: str) -> str | None:
+    """"talk in English" / "Tanglish-la pesu" / "இங்கிலீஷ்ல பேசு" -> "english" or "tanglish"; anything else -> None."""
+    if len(text.split()) > 9 or LANGUAGE_QUESTION.search(text):
+        return None
+    m = LANGUAGE_ASK.search(text)
+    if m:
+        return "english" if (m.group(1) or m.group(2)).lower() == "english" else "tanglish"
+    if "பேசு" in text or "பேசுங்க" in text:
+        if re.search(r"இங்கிலீஷ்|ஆங்கில", text):
+            return "english"
+        if re.search(r"தமிழ்|டாங்லிஷ்|தங்லிஷ்", text):
+            return "tanglish"
+    return None
+
+
 def plain(text: str) -> str:
     """Lower-case words only, for comparing what was heard with what was said."""
     return re.sub(r"\s+", " ", WORDS.sub(" ", text.lower())).strip()
