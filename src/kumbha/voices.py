@@ -342,7 +342,7 @@ def kokoro_voice() -> StockVoice:
 
 def kokoro_chat_voice() -> StockVoice:
     return StockVoice(os.getenv("CHAT_VOICE", "am_michael").strip() or "am_michael",
-                      float(os.getenv("CHAT_VOICE_SPEED", "1.0")), "off", kokoro_model())
+                      float(os.getenv("CHAT_VOICE_SPEED", "1.1")), "off", kokoro_model())
 
 
 def edge_voice() -> EdgeVoice:
@@ -354,7 +354,7 @@ def edge_voice() -> EdgeVoice:
 
 def edge_chat_voice() -> EdgeVoice:
     return EdgeVoice(os.getenv("CHAT_EDGE_VOICE", "ta-IN-ValluvarNeural").strip() or "ta-IN-ValluvarNeural",
-                     float(os.getenv("CHAT_VOICE_SPEED", "1.0")), kokoro_chat_voice)
+                     float(os.getenv("CHAT_VOICE_SPEED", "1.1")), kokoro_chat_voice)
 
 
 def make_voice() -> BulbulVoice | ParlerVoice | EdgeVoice | StockVoice | CloneVoice:

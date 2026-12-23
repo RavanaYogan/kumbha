@@ -74,9 +74,7 @@ MOUTH_DT = 0.04  # lip-sync frame length (s)
 ROUND_FROM, WIDE_FROM = 0.8, 0.06  # spectrum shares where "oo" rounding and "ee" widening start
 SLEEP_WORDS = re.compile(r"\b(go (?:back )?to sleep|that'?s all|that is all|thanks,? kumbh\w*|thank you,? kumbh\w*|goodbye|good bye|"
                          r"never mind)\b", re.I)
-GREETINGS = ["Welcome back, {title}. Good {part}. Ready when you are.", "Good {part}, {title}. Ready when you are.",
-             "Yes, {title}? Ready for your command.", "At your service, {title}. What do you need?",
-             "I'm awake, {title}. What do you need?"]
+GREETINGS = ["Yes, {title}."]
 GOODBYES = ["Standing by, {title}.", "Okay, {title}. Call me when you need me.", "Going on standby, {title}."]
 
 

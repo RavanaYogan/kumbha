@@ -612,7 +612,7 @@ class Engine:
                 self.hub.emit(type="user", text=text)
                 log.info("You: %s", text)
                 if self.switch(who) and not rest:
-                    self.speaker.say(self.hello() if who == "chat" else f"Kumbhakarna is awake, {A.title()}. Ready for your command.")
+                    self.speaker.say(self.hello())
                 self.speaker.wait()
                 self.hub.emit(type="done")
                 text = rest or None
