@@ -130,6 +130,11 @@ SAY_AS = {
 }
 
 
+# An English word with a Tamil ending on it (project-க்கு, office-ல, with or without the hyphen): Microsoft's Tamil
+# voices skip the whole English word. With a space between the two they say it.
+ENDING = re.compile(r"([A-Za-z])[-\u2010-\u2013]?(?=[\u0b80-\u0bff])")
+
+
 class EdgeVoice:
     """Microsoft's neural voices through edge-tts (online, free, no key): Indian English that sounds like a person.
     About a second to the first audio of a sentence. If the service can't be reached, the offline Kokoro voice
@@ -162,7 +167,10 @@ class EdgeVoice:
         return self.tamil_voice if self.tamil_voice and tamil.has_tamil(text) else self.voice
 
     def say_as(self, text: str, voice: str | None = None) -> str:
-        for pattern, spoken in SAY_AS.get((voice or self.voice)[:2], []):
+        lang = (voice or self.voice)[:2]
+        if lang == "ta":
+            text = ENDING.sub(r"\1 ", text)
+        for pattern, spoken in SAY_AS.get(lang, []):
             text = re.sub(pattern, spoken, text, flags=re.I)
         return text
 
