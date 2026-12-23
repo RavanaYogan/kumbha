@@ -270,6 +270,7 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `CHAT_VOICE` | `am_michael` | Ravana's offline (Kokoro) voice (men: `am_michael`, `bm_george`, `hm_omega`...) |
 | `CHAT_LANGUAGE` | `tanglish` | Ravana's language until you pick one by voice or in the tray: `tanglish` (Tamil and English mixed, shown in English letters) or `english` |
 | `CHAT_GEMINI_MODELS` | `gemini-3.1-flash-lite,...` | Ravana's Gemini models, tried in turn |
+| `GEMINI_WAIT_S` | `12` | Gemini silent for this many seconds: the next model in the list answers instead |
 | `USER_NAME` | (empty) | Your name (Ravana uses it) |
 | `KUMBHA_TITLE` | `Master` | How Kumbha addresses you ("Welcome back, Master.") |
 | `KUMBHA_PASSWORD` | (empty, actions blocked) | Password for shutdown, restart and sign-out (typed only) |

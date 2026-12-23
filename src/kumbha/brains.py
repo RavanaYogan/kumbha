@@ -16,6 +16,7 @@ quota, offline or failing, the local model answers instead.
 import json
 import logging
 import os
+import queue
 import re
 import shutil
 import sqlite3
@@ -116,6 +117,8 @@ TANGLISH_REWRITE = ("Rewrite what the voice assistant Kumbha is about to say, in
                     "Why did the computer sneeze? It had a virus. -> Computer ஏன் தும்மிச்சு தெரியுமா? அதுக்கு virus வந்துடுச்சு.")
 HARD_TIMEOUT_MS = 60_000  # no answer from Gemini in this time: the local model answers
 HARD_THINKING = int(os.getenv("HARD_THINKING", "512") or 0)  # thinking tokens for a hard question (-1: Gemini decides, slow)
+GEMINI_WAIT_S = float(os.getenv("GEMINI_WAIT_S", "12") or 12)  # Gemini silent this long: the next model takes over
+STUCK_REST_S = 60  # a model that got stuck is skipped for this long
 SOLO_TEMPERATURE, SOLO_REPLY_TOKENS = 0.3, 360  # steadier tool choice; room for a short explanation
 SOLO_HISTORY = 4  # recent exchanges (question and its answer) the solo brain sees, for follow-up questions
 # "..., Done, Master." tacked onto a plain answer: a small model's habit; it says nothing and isn't true
@@ -639,13 +642,18 @@ class Brain:
         return facts
 
 
+class NoAnswer(requests.Timeout):
+    """Gemini accepted the request and then went silent."""
+
+
 class GeminiBrain(Brain):
 
     """Gemini (free tier). `key_env` names the .env key; `fallback_env` is used, with a warning, if it's empty.
 
     The free tier limits each model separately (gemini-2.5-flash: about 20 requests a day), so `models` is a
-    chain: when one is out of quota (429) or overloaded (503) before it has answered, the next one takes the
-    request, and a model out of quota is skipped for a while."""
+    chain: when one is out of quota (429), overloaded (503) or silent for GEMINI_WAIT_S before it has answered, the
+    next one takes the request, and a model that was out of quota or stuck is skipped for a while. A brain with its
+    own `timeout_ms` (hard questions) waits that long instead."""
 
     def __init__(self, memory: Memory, persona: str = PERSONA, temperature: float = 0.4,
                  key_env: str = "GEMINI_API_KEY", fallback_env: str | None = None,
@@ -660,7 +668,8 @@ class GeminiBrain(Brain):
             raise RuntimeError(f"{key_env} missing. Put it in the .env file in the Kumbha folder  (get one free at https://aistudio.google.com/apikey)")
         # v1beta: the default v1 endpoint rejects system instructions.
         # Kept on self: google-genai closes its connection when the Client is freed.
-        self.client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version="v1beta", timeout=timeout_ms))
+        self.wait_s = timeout_ms / 1000 + 5 if timeout_ms else GEMINI_WAIT_S
+        self.client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version="v1beta", timeout=timeout_ms or HARD_TIMEOUT_MS))
         self.models = models or [GEMINI_MODEL]
         self.thinking = thinking  # thinking budget in tokens; -1 lets the model decide
         self.resting: dict[str, float] = {}  # model -> time it may be tried again
@@ -672,6 +681,37 @@ class GeminiBrain(Brain):
         """False while every model in the chain is resting after running out of quota."""
         now = time.monotonic()
         return any(self.resting.get(m, 0) <= now for m in self.models)
+
+    def _chunks(self, model: str, contents: list, cfg):
+        """The model's answer as it streams in. Read on its own thread, so a silent connection can't hang the reply:
+        nothing for wait_s raises NoAnswer (the thread ends by itself at the client's timeout)."""
+        box: queue.Queue = queue.Queue()
+        dropped = threading.Event()
+
+        def read() -> None:
+            try:
+                for chunk in self.client.models.generate_content_stream(model=model, contents=contents, config=cfg):
+                    if dropped.is_set():
+                        return
+                    box.put(("chunk", chunk))
+                box.put(("end", None))
+            except Exception as e:
+                box.put(("error", e))
+
+        threading.Thread(target=read, name="gemini-stream", daemon=True).start()
+        try:
+            while True:
+                try:
+                    kind, item = box.get(timeout=self.wait_s)
+                except queue.Empty:
+                    raise NoAnswer(f"{model} sent nothing for {self.wait_s:.0f} s") from None
+                if kind == "error":
+                    raise item
+                if kind == "end":
+                    return
+                yield item
+        finally:
+            dropped.set()
 
     def _pick(self) -> list[str]:
         now = time.monotonic()
@@ -695,7 +735,7 @@ class GeminiBrain(Brain):
             while True:
                 model = chain[0]
                 try:
-                    for chunk in self.client.models.generate_content_stream(model=model, contents=contents, config=cfg):
+                    for chunk in self._chunks(model, contents, cfg):
                         cand = chunk.candidates[0] if chunk.candidates else None
                         for part in (cand.content.parts or []) if cand and cand.content else []:
                             parts.append(part)
@@ -715,6 +755,15 @@ class GeminiBrain(Brain):
                         raise
                     log.warning("%s is %s: %s takes over", model, "out of quota" if e.code == 429 else "busy", chain[1])
                     chain = chain[1:]
+                except NoAnswer as e:
+                    self.resting[model] = time.monotonic() + STUCK_REST_S
+                    if calls or any(p.text and not p.thought for p in parts):
+                        log.warning("%s mid-answer: the reply ends there", e)
+                        break
+                    if len(chain) == 1:
+                        raise
+                    log.warning("%s: %s takes over", e, chain[1])
+                    parts, chain = [], chain[1:]  # only thoughts so far: the next model starts afresh
             if model != self.label:
                 self.label = model
             if not calls or not tools:
