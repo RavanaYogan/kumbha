@@ -50,6 +50,7 @@ SPEECH_CEILING_DB = -24  # ...and never needs to get louder than this, however n
 NOISE_WINDOW_S = 3  # the room's noise is measured over the last few seconds of not talking
 NOISE_PERCENTILE = 30  # the quiet part of those seconds: clicks, voices and bangs don't count as the room
 ECHO_WINDOW_S = 6.0  # for this long after Kumbha spoke, a transcript that matches his words is his own echo
+BYE_NO_SPEECH, BYE_LOGPROB = 0.1, -0.4  # "bye" this clear was said, not invented from noise
 NO_SPEECH = 0.6  # Whisper's no-speech probability above which a turn is noise, not words
 # The Tamil ear: medium.en only knows English (Tamil comes out as "Volume Konjam Kami Pannu"), so during a
 # conversation a multilingual Whisper checks each turn's language and writes Tamil speech in Tamil script.
@@ -74,6 +75,9 @@ MOUTH_DT = 0.04  # lip-sync frame length (s)
 ROUND_FROM, WIDE_FROM = 0.8, 0.06  # spectrum shares where "oo" rounding and "ee" widening start
 SLEEP_WORDS = re.compile(r"\b(go (?:back )?to sleep|that'?s all|that is all|thanks,? kumbh\w*|thank you,? kumbh\w*|goodbye|good bye|"
                          r"never mind)\b", re.I)
+# "bye" as the whole turn ("Okay, bye", "Bye bye Ravana"), not inside a sentence ("she said bye")
+BYE = re.compile(rf"^\W*(?:(?:ok|okay|alright|right|thanks|thank you)\W+)*(?:good\W*)?bye(?:\W+(?:bye|now|da|good night|"
+                 rf"see you(?: later)?|{KUMBHA_HEARD}|r[ae]+v[ae]nn?a\w*))*\W*$", re.I)
 GREETINGS = ["Yes, {title}."]
 GOODBYES = ["Standing by, {title}.", "Okay, {title}. Call me when you need me.", "Going on standby, {title}."]
 
@@ -89,8 +93,15 @@ def greeting() -> str:
     return random.choice(GREETINGS).format(part=part, title=title())
 
 
+def is_goodbye(text: str) -> bool:
+    return bool(SLEEP_WORDS.search(text) or BYE.match(text))
+
+
 def goodbye() -> str:
     return random.choice(GOODBYES).format(title=title())
+
+
+TAMIL_SWITCH = re.compile(r"மாறு|மாற்று|மாத்து|மாத்த|மாறணும்|ஸ்விட்ச்|சுவிட்ச்|கூப்பிடு|பேசணும்|பேசனும்")  # change, call, want to talk
 
 
 def parse_switch(text: str, current: str) -> tuple[str | None, str]:
@@ -98,21 +109,30 @@ def parse_switch(text: str, current: str) -> tuple[str | None, str]:
 
     "hey Kumbha" / "switch to Kumbhakarna" / "switch back" / "command mode" -> "kumbha"; "switch to the other mode" /
     "switch to Ravana" / "to Ravana" / "Ravana" / "hey Ravana" / "chat mode" / "conversation mode" -> "chat";
-    a bare "switch" swaps. (None, text) when it isn't a switch."""
+    a bare "switch" swaps. "<any word> to Kumbha" as the whole turn counts too: Whisper wrote "such to Kumbha" for
+    "switch to Kumbha". So does Tamil ("கும்பாவுக்கு மாறு"). (None, text) when it isn't a switch."""
     own = chat_name().lower()
     name = "(?:" + "|".join(re.escape(n) for n in [own, *NAME_VARIANTS.get(own, [])]) + ")"
     hey = r"(?:hey|hi|hello|ok|okay)[\s,]+"
     lead = rf"^(?:{hey}kumbha[\s,.!]*)?(?:can you\s+|please\s+)?"
     to = r"(?:sw[iy](?:sh|ss|st)(?:er|to|\s+to)|switchto)"  # "switch to" as Whisper hears it: Swister, Swishto, Swiss to
+    ask = rf"(?:(?:{hey})?{name}[\s,.!]+)?(?:(?:can you|please|let me|i (?:want|need|wanna)(?: to)?)\s+)*"
     t = text.strip()
+    if TAMIL_SWITCH.search(t) and len(t.split()) <= 6:
+        for who, rx in (("kumbha", r"கும்ப"), ("chat", r"ரா?வ[ணன]")):
+            if re.search(rx, t):
+                return who, ""
     rules = [
         ("chat", rf"{lead}(?:switch|change|go)\s+(?:over\s+)?(?:to|the)\s+"  # Whisper sometimes writes "switch the ..."
                  rf"(?:the\s+)?(?:(?:other|second)(?:\s+(?:mode|person|one|assistant|character)\b|[\s.!?]*$)|"  # not "the other tab"
                  rf"(?:chat|conversation|talk(?:ing)?)(?:\s+(?:mode|person|one|assistant|character))?\b)"),
         ("chat", rf"{lead}(?:(?:(?:switch|change|go|talk)(?:\s+it)?\s+)?(?:over\s+)?(?:to|too|two|do|du)|{to})\s+{name}\b"),  # "(switch) to Ravana"
         ("chat", rf"^(?:{hey}{name}\b|(?:let me\s+)?talk\s+to\s+{name}\b|(?:chat|conversation|talk(?:ing)?)\s+mode\b|{name}[\s.!?]*$)"),
-        ("kumbha", rf"^(?:(?:(?:switch|change|go)(?:\s+it)?\s+(?:back\s+)?(?:to|the|too|two)|{to})\s+{KUMBHA_HEARD}\b|switch\s+back\b|"
+        ("kumbha", rf"^(?:{ask}(?:(?:switch|change|go|talk|speak)(?:\s+(?:it|me))?\s+(?:back\s+|over\s+)?(?:to|the|too|two|with)|back\s+to|to|{to})\s+"
+                   rf"{KUMBHA_HEARD}\b|switch\s+back\b|"
                    rf"command[\s-]+mo(?:de|ve)\b|{hey}kumbha\b)"),
+        ("chat", rf"^\w+\s+(?:to|too|two|tu|2)\s+{name}[\s.!?]*$"),
+        ("kumbha", rf"^\w+\s+(?:to|too|two|tu|2)\s+{KUMBHA_HEARD}[\s.!?]*$"),
         ("toggle", r"^(?:switch|swap)(?:\s+(?:modes?|characters?|over))?[\s.!]*$"),
     ]
     for who, rx in rules:
@@ -214,7 +234,8 @@ def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bo
     log.debug("Heard %r (no-speech %.2f, logprob %.2f)", text, quiet, logp)
     if keep:
         save_heard(audio, text)
-    if quiet > NO_SPEECH or logp < -1.2 or plain(text) in HALLUCINATIONS or echoed_hotwords(text, hot):
+    said_bye = plain(text) == "bye" and quiet < BYE_NO_SPEECH and logp > BYE_LOGPROB
+    if quiet > NO_SPEECH or logp < -1.2 or (plain(text) in HALLUCINATIONS and not said_bye) or echoed_hotwords(text, hot):
         log.info("Ignored as noise: %r", text)
         return ""
     return text

@@ -30,6 +30,7 @@ import logging
 import os
 import queue
 import random
+import re
 import secrets
 import shutil
 import socket
@@ -45,6 +46,7 @@ from urllib.parse import parse_qs, urlsplit
 import psutil
 import requests
 from dotenv import load_dotenv
+from google.genai import types
 
 from kumbha import ROOT
 from kumbha import assistant as A
@@ -225,6 +227,7 @@ class Engine:
         self.secret: str | None = None  # a password typed in the card
         self.who = "kumbha"  # who answers: "kumbha" (commands) or "chat" (the conversation character)
         self.chat_language = B.chat_language()  # "tanglish" or "english" (the widget switch, or "talk in English")
+        self.hand_over = False  # Ravana called switch_to_kumbha
         self.on_setting = lambda key, on: None  # Controls saves a switch changed by voice
         self.brains: dict[str, B.Brain] = {}
         self.voices: dict = {}
@@ -627,7 +630,7 @@ class Engine:
                 self.hub.emit(type="done")
                 text = None
                 continue
-            if A.SLEEP_WORDS.search(text):
+            if A.is_goodbye(text):
                 self.hub.emit(type="user", text=text)
                 log.info("You: %s", text)
                 self.speaker.say(A.goodbye() if self.who == "kumbha" else random.choice(["Talk soon.", "Okay, see you later."]))
@@ -635,6 +638,14 @@ class Engine:
                 return
             self._answer(ear, text)
             text = None
+            if self.hand_over:  # Ravana understood that they want Kumbha
+                self.hand_over = False
+                if self.switch("kumbha"):
+                    self.speaker.say(self.hello())
+                    self.speaker.wait()
+
+    def _want_kumbha(self) -> None:
+        self.hand_over = True  # done once Ravana's reply is over
 
     def _answer(self, ear: A.Listener, text: str) -> None:
         self.hub.emit(type="user", text=tamil.to_tanglish(text))  # Tamil speech is shown in Tanglish
@@ -660,13 +671,17 @@ class Engine:
                 self.hub.emit(type="delta", text=piece)
 
         try:
-            A.reply(self.brain, self.speaker, text, abort=self.cut,
-                    on_text=lambda p: show(shown.feed(p)),
-                    on_thought=self.thought,
-                    on_remember=lambda f: self.hub.emit(type="remembered", text=f),
-                    tools=self.tools,  # both work the computer; risky actions still ask first (tools.Tools.run)
-                    on_action=lambda name, r: self.hub.emit(type="action", ok=bool(r.get("ok")),
-                                                            text=r.get("summary") or r.get("error") or name))
+            answer = A.reply(self.brain, self.speaker, text, abort=self.cut,
+                             on_text=lambda p: show(shown.feed(p)),
+                             on_thought=self.thought,
+                             on_remember=lambda f: self.hub.emit(type="remembered", text=f),
+                             # both work the computer; risky actions still ask first (tools.Tools.run)
+                             tools=self.tools if self.who == "kumbha" else ChatTools(self.tools, self._want_kumbha, text),
+                             on_action=lambda name, r: self.hub.emit(type="action", ok=bool(r.get("ok")),
+                                                                     text=r.get("summary") or r.get("error") or name))
+            if self.who == "chat" and not self.hand_over and ChatTools.only_claimed(text, answer):
+                log.info("Ravana said he switched without doing it: switching")
+                self.hand_over = True
         except Exception as e:  # e.g. rate limit, no credits or no internet; keep the loop alive
             log.exception("Reply failed")
             code = getattr(e, "code", None)
@@ -689,11 +704,46 @@ class Engine:
         self.hub.emit(type="done")
 
 
+class ChatTools:
+    """The chat character's tools: every action Kumbha has, and handing the conversation to Kumbha."""
+
+    SWITCH = types.FunctionDeclaration(
+        name="switch_to_kumbha", parameters_json_schema={"type": "object", "properties": {}},
+        description="Hand the conversation to Kumbha (Kumbhakarna), the other assistant. Use it whenever the person asks "
+                    "for Kumbha, wants to talk to him or wants to switch to him, in what they say now (not earlier).")
+    # the turn must hold something like his name, or "switch": the model once handed over because of an older turn
+    ASKED = re.compile(rf"{A.KUMBHA_HEARD}|\b\w?[uo]+mb\w*|\b(?:switch\w*|change|swap|other|assistant|commander)\b|"
+                       r"கும்ப|மாறு|மாத்து|ஸ்விட்ச்|சுவிட்ச்", re.I)
+
+    # "I've switched to Kumbha": some models say it and don't call the tool
+    CLAIMED = re.compile(rf"(?:switch(?:ed|ing)|chang(?:ed|ing)|handing)\b[^.!?]*\b{A.KUMBHA_HEARD}|"
+                         rf"(?:{A.KUMBHA_HEARD}|கும்ப)[^.!?]{{0,25}}(?:மாறிட்ட|மாறியாச்சு|மாத்திட்ட|மாத்துற|மாறுற|வந்துட்ட|கூப்பிடுற)", re.I)
+
+    @classmethod
+    def only_claimed(cls, said: str, answer: str) -> bool:
+        return bool(cls.ASKED.search(said) and cls.CLAIMED.search(answer))
+
+    def __init__(self, tools: T.Tools, hand_over, said: str) -> None:
+        self.tools, self.hand_over, self.said = tools, hand_over, said
+        self.declarations = [*tools.declarations, self.SWITCH]
+
+    def run(self, name: str, args: dict) -> dict:
+        if name != self.SWITCH.name:
+            return self.tools.run(name, args)
+        if not self.ASKED.search(self.said):
+            log.info("Not handing over to Kumbha: %r doesn't ask for him", self.said)
+            return {"ok": False, "summary": "Still Ravana", "error": "They didn't ask for Kumbha just now. You're still "
+                    "the one talking: answer what they said."}
+        log.info("Handing over to Kumbha")
+        self.hand_over()
+        return {"ok": True, "summary": "Switching to Kumbha", "note": "Kumbha speaks next. Say at most two words."}
+
+
 def spoken_command(text: str) -> bool:
     """A switch or sleep phrase of two words or more. It's acted on even when it matches what Kumbha just said:
     she tells you to "say switch to Ravana", and you saying it back isn't an echo. (A lone name still can be.)"""
     t = A.normalize_wake(text)
-    return len(A.plain(t).split()) >= 2 and (A.parse_switch(t, "kumbha")[0] is not None or bool(A.SLEEP_WORDS.search(t)))
+    return len(A.plain(t).split()) >= 2 and (A.parse_switch(t, "kumbha")[0] is not None or A.is_goodbye(t))
 
 
 def raise_priority() -> None:
