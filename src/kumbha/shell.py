@@ -34,7 +34,7 @@ SETTINGS = ROOT / "data" / "settings.json"
 STARTUP_LINK = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Kumbha.lnk"
 ISLAND_TOP = int(os.getenv("ISLAND_TOP", "10") or 10)  # logical pixels from the top of the screen (top middle)
 ISLAND_ANIM_S = 0.32  # how long the island takes to change shape
-ISLAND_TUCKED = (120, 32)  # the size it grows from and folds back into, at the top (logical px)
+ISLAND_TUCKED = (64, 20)  # the size it grows from and folds back into, at the top (logical px)
 WIDGET_SIZE = (340, 504)  # logical pixels
 COLORS = {"on": (245, 245, 245), "kumbha": (255, 59, 59), "chat": (43, 140, 255), "off": (120, 120, 126)}
 
@@ -206,7 +206,7 @@ class _IslandApi:  # what island.html may call (pywebview exposes public methods
 
 
 class Island:
-    """The black card at the top middle of the screen: shown while Kumbha is awake, hidden in standby.
+    """The black card or capsule at the top middle of the screen: shown while Kumbha is awake, hidden in standby.
 
     The window is transparent and exactly as big as the island; the page draws the rounded black shape (smooth,
     anti-aliased edges) and asks for a size (fit), and the window springs to it. It grows out of the top of the
@@ -215,7 +215,7 @@ class Island:
     AWAKE = {"waking", "listening", "thinking", "speaking"}
 
     def __init__(self, url: str) -> None:
-        self.want = (176, 176)  # the size the page asked for (logical px)
+        self.want = (104, 104)  # the size the page asked for (logical px)
         self.now = ISLAND_TUCKED  # the size on screen
         self.shown = False
         self.gen = 0  # bumped on every new animation: an older one stops

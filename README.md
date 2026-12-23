@@ -96,10 +96,10 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
   Left click opens the widget; right click has the same switches, plus **Start with Windows** and **Quit**.
 - ✅ **Widget.** Kumbha on or off (on means the hotkey and the wake word work), subtitles on or off, model health
   (brain, Gemini quota, ears, voice speed, microphone) and the Ravana switch.
-- ✅ **The island.** While Kumbha is awake, a black card with only his live face (straight ahead, the whole head) and
-  a waveform sits at the top middle of the screen, growing out of the top and folding back in when he sleeps. With
-  subtitles on, it turns into a Dynamic-Island capsule while he talks: a small face on the left and his words beside
-  it (up to three lines); with subtitles off it stays a card. Click the island to type: it becomes a capsule with the
+- ✅ **The island.** While Kumbha is awake, a small black card with only his live face in the middle sits at the top middle of the
+  screen; a ring round the face glows with your voice, with his, and while he thinks. It grows out of the top and folds back in when
+  he sleeps. With subtitles on, it turns into a Dynamic-Island capsule while he talks: a small face on the left and his
+  words typed in beside it, one by one (three lines, then they scroll); with subtitles off it stays a card. Click the island to type: it becomes a capsule with the
   text box inside. Sizes follow the screen, and the rounded edges are smooth (the window is see-through around them).
   The island never takes the keyboard focus by itself, so "minimise this" still means the window you were in.
 - ✅ **Start with Windows.** A Startup shortcut that runs Kumbha with `pythonw` (no console window).

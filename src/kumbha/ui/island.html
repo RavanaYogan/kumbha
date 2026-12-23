@@ -6,41 +6,50 @@
 <title>Kumbha island</title>
 <style>
   /* At the top middle of the screen while Kumbha is awake. Three shapes, all black:
-     - the card: only his live face and a waveform;
-     - subtitles on and he's talking: a Dynamic-Island capsule, small face on the left, his words beside it;
+     - the card: only his live face, in a circle in the middle of a small rounded square; the circle glows with your voice, his voice, or while he thinks;
+     - subtitles on and he's talking: a Dynamic-Island capsule, small face on the left, his words typed beside it;
      - typing: a capsule with the text box (and the send button on the right).
-     Sizes follow the screen: --u is one "design pixel" (the card is 176 of them). The window is transparent and as big
+     Sizes follow the screen: --u is one "design pixel" (the card is 104 of them). The window is transparent and as big
      as the shape; this page draws the rounded black shape, so its edges are smooth. */
-  :root { --rgb: 255, 43, 43; --accent: rgb(var(--rgb)); --spring: cubic-bezier(.32, 1.22, .45, 1); --u: 1px; --k: 1; --capw: 360px; }
+  @property --lvl { syntax: "<number>"; inherits: true; initial-value: 0; }
+  :root { --rgb: 255, 43, 43; --accent: rgb(var(--rgb)); --spring: cubic-bezier(.32, 1.22, .45, 1); --u: 1px; --k: 1; --capw: 340px; --lvl: 0; }
   :root[data-who="chat"] { --rgb: 43, 140, 255; }
   * { box-sizing: border-box; margin: 0; }
   html, body { background: transparent; overflow: hidden; height: 100%;
                font: calc(14 * var(--u))/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #f2f2f2; }
-  /* the window springs to the size the page asks for; the shape fills it (a pill once it's short) */
-  #island { position: fixed; inset: 0; background: #000; overflow: hidden; border-radius: min(calc(38 * var(--u)), 50vh); }
+  /* the window springs to the size the page asks for; the shape fills it: a small card with rounded corners, a pill once it's short */
+  #island { position: fixed; inset: 0; background: #000; overflow: hidden; border-radius: min(calc(28 * var(--u)), 50vmin); }
+  #island.capsule { border-radius: min(calc(38 * var(--u)), 50vh); }
   /* the face: a live view of the hologram (lip sync, blinks, the turn when switching to Ravana); the whole head,
-     straight ahead, on black. In the capsules it's a small round badge on the left. */
-  #face { position: absolute; left: 50%; top: calc(10 * var(--u)); width: calc(124 * var(--u)); height: calc(124 * var(--u));
-          transform: translateX(-50%); overflow: hidden; background: #000; border-radius: 0; cursor: pointer;
+     straight ahead, on black. It sits in the middle of the card; in the capsules it's a small round badge on the left. */
+  #face { position: absolute; left: 50%; top: 50%; width: calc(92 * var(--u)); height: calc(92 * var(--u));
+          transform: translate(-50%, -50%); overflow: hidden; background: #000; border-radius: 50%; cursor: pointer;
           transition: all .5s var(--spring); }
   #face iframe { position: absolute; left: 50%; top: 50%; width: 220px; height: 220px; border: 0; pointer-events: none;
-                 transform: translate(-50%, -50%) scale(calc(124 * var(--k) / 220)); transition: transform .5s var(--spring); }
+                 transform: translate(-50%, -50%) scale(calc(114 * var(--k) / 220)); transition: transform .5s var(--spring); }
   #island.capsule #face { left: calc(12 * var(--u)); top: 50%; width: calc(28 * var(--u)); height: calc(28 * var(--u));
                           transform: translateY(-50%); border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(var(--rgb), .6); }
   #island.capsule #face iframe { transform: translate(-50%, -50%) scale(calc(40 * var(--k) / 220)); }
-  /* waveform under the face: your voice while he listens, his while he talks, a ripple while he thinks */
-  #bars { position: absolute; left: 50%; top: calc(140 * var(--u)); transform: translateX(-50%); display: flex;
-          gap: calc(3 * var(--u)); align-items: center; height: calc(24 * var(--u)); transition: opacity .2s; }
-  #bars i { width: calc(3 * var(--u)); height: 3px; border-radius: 2px; background: var(--accent);
-            box-shadow: 0 0 6px rgba(var(--rgb), .7); transition: height .08s; }
-  #island.capsule #bars { opacity: 0; }
-  #island[data-state="thinking"] #bars i { animation: think 1.1s ease-in-out infinite; }
-  @keyframes think { 50% { height: calc(16 * var(--u)); opacity: .5; } }
-  /* subtitles (a switch in the tray widget): his words in the capsule, beside the face; up to three lines */
+  /* the circle round the face: brighter with the voice (--lvl, 0 to 1), breathing while he thinks */
+  #rim { position: absolute; left: 50%; top: 50%; width: calc(92 * var(--u)); height: calc(92 * var(--u));
+         transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; transition: opacity .2s;
+         box-shadow: inset 0 0 0 calc(1.5 * var(--u)) rgba(var(--rgb), calc(.35 + .65 * var(--lvl))),
+                     inset 0 0 calc((4 + 14 * var(--lvl)) * var(--u)) rgba(var(--rgb), calc(.15 + .6 * var(--lvl))); }
+  #island.capsule #rim { opacity: 0; }
+  #island[data-state="thinking"] #rim { animation: think 1.3s ease-in-out infinite; }
+  @keyframes think { 50% { --lvl: .8; } }
+  /* subtitles (a switch in the tray widget): his words in the capsule, beside the face; three lines, then they scroll */
   #sub { position: absolute; left: calc(50 * var(--u)); top: calc(9 * var(--u)); width: calc(var(--capw) - 68 * var(--u));
          font-size: calc(13.5 * var(--u)); line-height: calc(19 * var(--u)); color: #ececec; opacity: 0; pointer-events: none;
          max-height: calc(57 * var(--u)); overflow: hidden; transition: opacity .2s; }
-  #island.subs #sub { opacity: 1; transition-delay: .25s; }
+  #island.subs #sub { opacity: 1; transition-delay: .1s; }
+  /* each word is typed in from left to right; a cursor follows the last one */
+  #sub span { display: inline-block; animation: type .16s steps(6) both; }
+  @keyframes type { from { clip-path: inset(-20% 100% -20% 0); } to { clip-path: inset(-20% -5% -20% 0); } }
+  #sub.typing::after { content: ""; display: inline-block; width: calc(1.5 * var(--u)); height: 1em; margin-left: calc(2 * var(--u));
+                       vertical-align: -.15em; border-radius: 1px; background: var(--accent); animation: blink .9s steps(2, jump-none) infinite; }
+  @keyframes blink { from { opacity: 1; } to { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { #sub span, #sub.typing::after, #rim { animation: none !important; } }
   /* the send button (right of the typing capsule) */
   #pen { position: absolute; right: calc(6 * var(--u)); top: calc(6 * var(--u)); width: calc(28 * var(--u));
          height: calc(28 * var(--u)); border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center;
@@ -62,8 +71,8 @@
 <body>
 <div id="island" data-state="asleep">
   <div id="face"><iframe id="holo" title="Kumbha's face" tabindex="-1"></iframe></div>
-  <div id="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-  <div id="sub" aria-live="polite"></div>
+  <div id="rim" aria-hidden="true"></div>
+  <div id="sub"></div>
   <form id="form" autocomplete="off"><input id="input" placeholder="Type something…" aria-label="Message"></form>
   <button id="pen" aria-label="Send">
     <svg class="send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
@@ -71,7 +80,7 @@
 </div>
 <script>
   const $ = (id) => document.getElementById(id);
-  const island = $("island"), bars = [...$("bars").children];
+  const island = $("island");
   const TOKEN = document.querySelector('meta[name="kumbha-token"]').content;
   const post = (path, body = {}) =>
     fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Kumbha-Token": TOKEN }, body: JSON.stringify(body) });
@@ -79,27 +88,33 @@
   const AWAKE = new Set(["waking", "listening", "thinking", "speaking"]);
   let state = "asleep", typing = false, pwFor = null, mic = 0, mouthEnv = null, shown = false, subtitles = true, subTimer = null;
 
-  // sizes follow the screen (logical px): the card is about a fifth of the screen's height, the capsules a quarter
-  // of its width; everything inside scales with the card (--u)
+  // sizes follow the screen (logical px): the card is about a tenth of the screen's height, the capsules a fifth
+  // of its width; everything inside scales with --u
   const clamp = (lo, v, hi) => Math.min(hi, Math.max(lo, v));
   function metrics() {
-    const card = Math.round(clamp(150, screen.height * .183, 240)), u = card / 176;
-    const capw = Math.round(clamp(300, screen.width * .235, 460));
+    const u = clamp(.85, screen.height / 1000, 1.35), card = Math.round(104 * u);
+    const capw = Math.round(clamp(280, screen.width * .2, 420));
     document.documentElement.style.setProperty("--u", u + "px");
     document.documentElement.style.setProperty("--k", u);
     document.documentElement.style.setProperty("--capw", capw + "px");
     return { card, u, capw };
   }
   // pick the shape and ask the app for the window's size (it animates the window; this page draws the shape)
+  let fitted = "";
+  function fit(w, h) {  // once per size: asking again would restart the window's spring
+    if (fitted === w + "x" + h || !api()) return;
+    fitted = w + "x" + h;
+    api().fit(w, h);
+  }
   function size() {
     const { card, u, capw } = metrics(), sub = $("sub");
-    const subs = subtitles && !typing && sub.textContent.trim() !== "";
+    const subs = subtitles && !typing && sub.childNodes.length > 0;
     island.classList.toggle("typing", typing);
     island.classList.toggle("subs", subs);
     island.classList.toggle("capsule", typing || subs);
-    if (typing) api()?.fit(capw, Math.round(40 * u));
-    else if (subs) api()?.fit(capw, Math.round(Math.max(40 * u, Math.min(sub.scrollHeight, 57 * u) + 18 * u)));
-    else api()?.fit(card, card);
+    if (typing) fit(capw, Math.round(40 * u));
+    else if (subs) fit(capw, Math.round(Math.max(40 * u, Math.min(sub.scrollHeight, 57 * u) + 18 * u)));
+    else fit(card, card);
   }
   addEventListener("resize", () => { if (!shown) metrics(); });
   function show(on) {
@@ -115,29 +130,55 @@
   }
   function stopTyping() { if (pwFor) return; typing = false; $("input").value = ""; size(); }
 
+  // the rim follows the voice: yours while he listens, his while he talks
+  let level = 0;
   function wave() {
     requestAnimationFrame(wave);
-    if (!shown || typing) return;
-    const t = performance.now() / 1000;
-    if (state === "thinking") {
-      bars.forEach((b, k) => { b.style.height = ""; b.style.animationDelay = (k % 5) * .12 + "s"; });
-      return;
-    }
-    let level = 0;
-    if (state === "listening") level = mic;
+    if (!shown || island.classList.contains("capsule")) return;
+    let v = 0;
+    if (state === "listening") v = Math.max(mic, .08 + .06 * Math.sin(performance.now() / 500));
     else if (state === "speaking" && mouthEnv) {
       const i = Math.floor((performance.now() - mouthEnv.start) / mouthEnv.dt);
-      level = i >= 0 && i < mouthEnv.frames.length ? mouthEnv.frames[i][0] : 0;
+      v = i >= 0 && i < mouthEnv.frames.length ? mouthEnv.frames[i][0] : 0;
     }
-    const n = bars.length, mid = (n - 1) / 2;
-    bars.forEach((b, k) => {
-      const shape = Math.cos((k - mid) / mid * Math.PI / 2) ** 1.5;  // tall in the middle, dots at the ends
-      const idle = state === "listening" ? .1 + .05 * Math.sin(t * 3 + k * .6) : .04;
-      const v = Math.max(idle, level * (.6 + .4 * Math.sin(t * 11 + k * 1.3)));
-      b.style.height = Math.max(3, Math.round(22 * shape * v)) + "px";
-    });
+    level += (Math.min(1, v) - level) * .3;
+    document.documentElement.style.setProperty("--lvl", level.toFixed(3));
   }
   wave();
+
+  // his reply, typed word by word at about talking speed (faster when he's far ahead, or has finished talking)
+  let waiting = "", typer = null, ended = false, lineEnd = 0;
+  function clearWords() {
+    clearTimeout(typer); clearTimeout(subTimer);
+    waiting = ""; typer = null; ended = false; lineEnd = 0;
+    $("sub").replaceChildren(); $("sub").classList.remove("typing");
+  }
+  function typeNext(late = false) {
+    typer = null;
+    const sub = $("sub"), m = waiting.match(/^(\s*)(\S+)(\s?)/);
+    if (!m) {
+      if (ended) {
+        sub.classList.remove("typing");
+        clearTimeout(subTimer);
+        subTimer = setTimeout(() => { clearWords(); size(); }, 5000);
+      }
+      return;
+    }
+    if (!m[3] && !ended && !late) { typer = setTimeout(() => typeNext(true), 300); return; }  // the rest of the word may follow
+    waiting = waiting.slice(m[1].length + m[2].length);
+    if (m[1] && sub.childNodes.length) sub.append(" ");
+    const word = document.createElement("span");
+    word.textContent = m[2];
+    sub.append(word);
+    sub.classList.add("typing");
+    size();
+    if (sub.scrollHeight !== lineEnd) {  // a new line; past three, the oldest one slides away
+      lineEnd = sub.scrollHeight;
+      sub.scrollTo({ top: lineEnd, behavior: "smooth" });
+    }
+    const behind = waiting.length;
+    typer = setTimeout(typeNext, ended ? 45 : (130 + 32 * m[2].length) * (behind > 300 ? .6 : 1));
+  }
 
   const handlers = {
     state(ev) {
@@ -147,24 +188,20 @@
       if (state !== "listening") mic = 0;
     },
     character(ev) { document.documentElement.dataset.who = ev.who; },
-    settings(ev) { subtitles = !!ev.subtitles; if (!subtitles) $("sub").textContent = ""; size(); },
-    user() { clearTimeout(subTimer); $("sub").textContent = ""; size(); },
-    delta(ev) {  // the newest words (only with subtitles on); the capsule keeps the last three lines
+    settings(ev) { subtitles = !!ev.subtitles; if (!subtitles) clearWords(); size(); },
+    user() { clearWords(); size(); },
+    delta(ev) {  // the newest words (only with subtitles on)
       if (!subtitles) return;
       clearTimeout(subTimer);
-      const s = $("sub");
-      s.textContent = (s.textContent + ev.text).replace(/^\s+/, "");
-      while (s.scrollHeight > s.offsetHeight + 1 || s.textContent.length > 400) {  // drop the oldest words
-        const cut = s.textContent.replace(/^…?\S*\s+/, "");
-        if (cut === s.textContent || !cut) break;
-        s.textContent = "…" + cut;
-      }
-      size();
+      if (ended && !waiting) clearWords();  // a new reply, not more of the last one
+      ended = false;
+      waiting += ev.text;
+      if (!typer) typeNext();
     },
-    done() { clearTimeout(subTimer); subTimer = setTimeout(() => { $("sub").textContent = ""; size(); }, 5000); },
+    done() { ended = true; if (!typer) typeNext(); },
     level(ev) { if (state === "listening") mic = Math.min(1, Math.max(0, (ev.db - 6) / 30)); },
     mouth(ev) { mouthEnv = { frames: ev.frames, dt: ev.dt * 1000, start: performance.now() + (ev.delay || 0) * 1000 }; },
-    interrupted() { mouthEnv = null; },
+    interrupted() { mouthEnv = null; waiting = ""; },
     password(ev) {  // a risky action: the capsule's text box becomes a password field until it's answered
       pwFor = ev.what || null;
       const box = $("input");
