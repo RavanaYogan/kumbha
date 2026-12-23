@@ -32,6 +32,7 @@ from pycaw.pycaw import AudioUtilities
 from kumbha import ROOT
 from kumbha import decide
 from kumbha import knowledge as K
+from kumbha import screen as S
 
 log = logging.getLogger(__name__)
 
@@ -360,6 +361,11 @@ DECLARATIONS = [types.FunctionDeclaration(name=n, description=d, parameters_json
                                        "app": {"type": "string", "description": "app or window name, e.g. chrome, spotify"}},
       "required": ["action"]}),
     ("screenshot", "Take a screenshot of the screen (saved in Pictures > Screenshots).", {"type": "object", "properties": {}}),
+    ("look_at_screen", "Look at what is on the screen right now and answer a question about it: what's open, what a "
+                       "page, message or error says, what something is. Use it whenever the person asks about "
+                       "something they see or says 'this', 'here' or 'on my screen'.",
+     {"type": "object", "properties": {"question": {"type": "string", "description": "what they want to know, e.g. 'What does this error say?'"}},
+      "required": ["question"]}),
     ("lock_pc", "Lock the computer.", {"type": "object", "properties": {}}),
     ("system_status", "Battery, CPU, memory and disk space of this PC.", {"type": "object", "properties": {}}),
     ("set_timer", "Set a timer or reminder; when it ends Kumbha says the message aloud. Give minutes for a duration, "
@@ -415,12 +421,13 @@ class Tools:
         self.ask_yes = ask_yes or (lambda question: False)  # nobody to ask: risky actions don't run
         self.declarations = DECLARATIONS
         self.timers: list[threading.Timer] = []
+        self.screen_reader: S.ScreenReader | None = None
         self.apps: dict[str, tuple[str, str]] = {}
         self.apps_ready = threading.Event()
         threading.Thread(target=self._load_apps, daemon=True).start()
         self.actions = {"open_app": self.open_app, "open_website": self.open_website, "web_search": self.web_search,
                         "set_volume": self.set_volume, "set_brightness": self.set_brightness, "media": self.media,
-                        "window": self.window, "screenshot": self.screenshot, "lock_pc": self.lock_pc,
+                        "window": self.window, "screenshot": self.screenshot, "look_at_screen": self.look_at_screen, "lock_pc": self.lock_pc,
                         "system_status": self.system_status, "set_timer": self.set_timer,
                         "cancel_timers": self.cancel_timers, "phone_call": self.phone_call,
                         "save_contact": self.save_contact, "power": self.power, **K.PURE}
@@ -607,6 +614,25 @@ class Tools:
         if card:
             user32.ShowWindow(card, SW_RESTORE)
         return done("Screenshot saved in Pictures > Screenshots")
+
+    def look_at_screen(self, question: str = "") -> dict:
+        if not S.enabled():
+            return failed("Looking at the screen is turned off (KUMBHA_SCREEN=off).")
+        card = user32.FindWindowW(None, CARD_TITLE)
+        if card:  # the full-screen card steps aside so the picture shows what the person sees behind it
+            user32.ShowWindow(card, SW_MINIMIZE)
+            time.sleep(0.6)
+        try:
+            jpeg = S.grab()
+        finally:
+            if card:
+                user32.ShowWindow(card, SW_RESTORE)
+        if self.screen_reader is None:
+            self.screen_reader = S.ScreenReader()
+        answer = self.screen_reader.ask(jpeg, question)
+        if not answer:
+            return failed("Couldn't look at the screen: Gemini couldn't be reached or has no key.")
+        return done("Looked at the screen", answer=answer)
 
     def lock_pc(self) -> dict:
         user32.LockWorkStation()

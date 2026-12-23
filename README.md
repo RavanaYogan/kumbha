@@ -201,6 +201,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - "Turn the volume down" · "Set brightness to 40" · "Pause the music" · "Next song"
 - "Minimize this" · "Switch to Chrome" · "Close WhatsApp" · "Show the desktop"
 - "Take a screenshot" (saved in Pictures > Screenshots) · "Lock the PC"
+- "What's on my screen?" · "What does this error say?" · "Read me this message" (see Privacy: the picture goes to Gemini)
 - "How's my battery?" · "Remind me in 20 minutes to drink water" · "Cancel my timers"
 - "Shut down the PC" · "Restart" · "Cancel the shutdown"
 - "Remember that my exam is on the 3rd of December" · "When is my exam?"
@@ -328,6 +329,8 @@ Delete the file to start fresh.
 - **With Ollama, Kumbha's commands never leave your PC.** Ravana's conversations always go to Gemini.
 - **Sent to Google Gemini:** your words (typed, or transcribed on your PC), the recent conversation and the related memories.
   On the free tier, Google may use this data to improve its products, so don't share anything you wouldn't want stored.
+- **Looking at the screen:** only when you ask about it, a screenshot goes to Gemini with your question; nothing is
+  saved. Kumbha won't read out passwords or codes it sees. `KUMBHA_SCREEN=off` in `.env` turns it off.
 - **Stays on your PC:** your audio, the voice, the memory database, the logs, the password and your contacts' numbers.
 - **The card's server** is reachable only from this PC, and only the card itself (with this run's token) can send it commands.
 

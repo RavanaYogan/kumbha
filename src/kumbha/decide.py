@@ -26,7 +26,7 @@ ACTION_RISK = {
     "save_contact": 1,
     "power": 4,
     "lock_pc": 1,
-    "set_volume": 0, "set_brightness": 0, "media": 0, "screenshot": 0, "system_status": 0,
+    "set_volume": 0, "set_brightness": 0, "media": 0, "screenshot": 0, "look_at_screen": 0, "system_status": 0,
     "open_app": 0, "open_website": 0, "web_search": 0, "set_timer": 0, "cancel_timers": 1,
     # answers, not actions
     "calculate": 0, "date_info": 0, "get_weather": 0, "get_news": 0, "web_lookup": 0,
