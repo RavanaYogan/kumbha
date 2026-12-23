@@ -117,6 +117,9 @@
   .send svg { width: 16px; height: 16px; }
   .send:disabled { opacity: .2; cursor: default; }
 
+  /* ?mini=1: only the face, for the top pill's card (no HUD, no conversation, no controls) */
+  body.mini .grid, body.mini .frame, body.mini .readout, body.mini .card, body.mini .scan { display: none; }
+
   @media (max-width: 640px) {  /* the small card window */
     header { padding: 22px 26px 0; }
     .readout { display: none; }
@@ -199,12 +202,17 @@
   // following eyes move the model's own bones, so the sheet follows them. Lips glow while speaking; the irises
   // glow through the sheet. If the model can't load, the generic MediaPipe face (vendor/face.obj) stands in.
   const PARAMS = new URLSearchParams(location.search);
+  const MINI = PARAMS.has("mini");  // the face alone, close up, inside the top pill's card
+  if (MINI) document.body.classList.add("mini");
+  let RUN = true;  // the pill pauses the face while its card is folded away (no drawing, no GPU work)
+  addEventListener("message", (e) => { if (e.origin === location.origin && e.data && "run" in e.data) RUN = !!e.data.run; });
   // each character's colours: face, its highlights, the orb (offline), the orb's highlights, the background.
   // Kumbhakarna is red with an orange orb; Ravana is the same look in blue with a light blue orb, plus a white crown and earrings.
   const THEMES = {
     kumbha: { face: "#ff2a22", hot: "#ffd6cc", orb: "#ff7a18", orbHot: "#ffd9a6", bg: "#070102" },
     chat: { face: "#2a8cff", hot: "#cce4ff", orb: "#19c3ff", orbHot: "#b0ecff", bg: "#01030a" },
   };
+  if (MINI) THEMES.kumbha.bg = THEMES.chat.bg = "#000000";  // mini: pure black behind the face
   for (const th of Object.values(THEMES)) for (const k in th) th[k] = new THREE.Color(th[k]);
   // the live colours every material shares; the render loop blends them between the two themes
   const RED = THEMES.kumbha.face.clone(), HOT = THEMES.kumbha.hot.clone(), BG = THEMES.kumbha.bg.clone();
@@ -338,7 +346,7 @@
   const SHEET_FS = /* glsl */`
     uniform sampler2D uImp;
     uniform vec3 uColor, uHot;
-    uniform float uImpS, uAlpha, uTime, uSpeak, uReveal, uThink, uMic, uScan, uScanY;
+    uniform float uImpS, uAlpha, uTime, uSpeak, uReveal, uThink, uMic, uScan, uScanY, uFaceOnly;
     varying vec2 vQ;
     varying vec3 vN;
     varying float vH;
@@ -365,14 +373,15 @@
       float shown = smoothstep(uReveal + 0.25, uReveal - 0.25, r);
       float wave = exp(-abs(r - uReveal) * 5.0) * step(0.01, uReveal) * (1.0 - smoothstep(4.0, 6.0, uReveal));
       float vign = 1.0 - smoothstep(2.4, 5.8, r);                     // the sheet fades into the dark
-      gl_FragColor = vec4((c * shown + uHot * wave * 0.2) * vign * uAlpha, 1.0);
+      float keep = mix(1.0, smoothstep(0.01, 0.12, vH), uFaceOnly);  // mini: the face alone on black, no sheet
+      gl_FragColor = vec4((c * shown + uHot * wave * 0.2) * vign * uAlpha * keep, 1.0);
     }`;
 
   // particles: each has a home on the orb (sphere or a ring) and a spot on the sheet; uMorph flies them between
   const DOTS_VS = /* glsl */`
     ${HEIGHT_GLSL}
     attribute vec4 aOrb, aRnd;  // aOrb: sphere (xyz dir, w -1) or ring (radius, angle, height, ring); aRnd: delay, size, seed
-    uniform float uMorph, uTime, uScale, uAlpha, uMic, uOrbS, uSphereSpin, uBall;
+    uniform float uMorph, uTime, uScale, uAlpha, uMic, uOrbS, uSphereSpin, uBall, uFaceOnly;
     uniform vec3 uOrbC, uSpin;
     uniform mat3 uTilt0, uTilt1, uTilt2;
     uniform mat4 uSheet;
@@ -409,6 +418,7 @@
       float twinkle = mix(1.0, 0.85 + 0.15 * wave, p);  // steady on the orb, a gentle shimmer on the face
       float r = length(position.xy * vec2(1.0, 1.25));
       float onSheet = (0.2 + 0.8 * smoothstep(0.02, 0.25, h)) * (1.0 - smoothstep(2.4, 5.5, r)) * (1.0 + uMic * 0.8);
+      onSheet *= mix(1.0, smoothstep(0.02, 0.2, h), uFaceOnly);  // mini: only the dots on the face
       float size = uScale * aRnd.y * (1.0 + fly) / -mv.z;
       // never smaller than 3 px: dimmer instead, so far-off dots don't shimmer as they move
       float orbA = (aOrb.w < 0.0 ? 0.35 : 0.6) * (1.0 - hide);  // dim on the ball itself, brighter in the rings
@@ -1039,7 +1049,7 @@
 
   function makeSheet(impTexture) {
     const u = { uImp: { value: impTexture }, uImpS: { value: IMP_S }, uRange: IMP_U.uRange, uPush: { value: 0 }, uTime: TIME,
-                uColor: { value: RED }, uHot: { value: HOT }, uAlpha: { value: 0 }, uSpeak: { value: 0 }, uReveal: { value: 0 },
+                uColor: { value: RED }, uHot: { value: HOT }, uAlpha: { value: 0 }, uSpeak: { value: 0 }, uReveal: { value: 0 }, uFaceOnly: { value: MINI ? 1 : 0 },
                 uThink: { value: 0 }, uMic: { value: 0 }, uScan: { value: 0 }, uScanY: { value: 0 } };
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(SHEET_W, SHEET_H, 420, 300),
       new THREE.ShaderMaterial(glow({ uniforms: u, vertexShader: SHEET_VS, fragmentShader: SHEET_FS })));
@@ -1081,7 +1091,7 @@
     geo.setAttribute("aRnd", new THREE.BufferAttribute(rnd, 4));
     const su = sheet.u;
     const u = { ...orbU, uImp: su.uImp, uImpS: su.uImpS, uRange: su.uRange, uPush: su.uPush, uSheet: { value: sheet.mesh.matrixWorld },
-                uMorph: { value: 0 }, uTime: TIME, uScale: { value: 1 }, uAlpha: { value: 0 }, uMic: su.uMic, uColor: { value: RED }, uHot: { value: HOT },
+                uMorph: { value: 0 }, uTime: TIME, uScale: { value: 1 }, uFaceOnly: { value: MINI ? 1 : 0 }, uAlpha: { value: 0 }, uMic: su.uMic, uColor: { value: RED }, uHot: { value: HOT },
                 uOrbColor: { value: ORANGE }, uOrbHot: { value: ORANGE_HOT } };
     const points = new THREE.Points(geo, new THREE.ShaderMaterial(glow({ uniforms: u, vertexShader: DOTS_VS, fragmentShader: DOTS_FS })));
     points.frustumCulled = false;
@@ -1176,6 +1186,7 @@
       if (st === "listening") { yaw = S.mouseX * .18 + Math.sin(t * .35) * .015; pitch = S.mouseY * .12 - .02; eyeYaw = S.mouseX * .12; eyePitch = S.mouseY * .08; }
       if (st === "thinking") { yaw = .28 + Math.sin(t * .35) * .04; pitch = -.12; eyeYaw = .2; eyePitch = -.15; }
       if (st === "speaking") pitch += .05 * mouth[0];
+      if (MINI) yaw = pitch = eyeYaw = eyePitch = 0;  // the island: he faces straight ahead, the head stays still
       look.yaw += (yaw - look.yaw) * ease(4); look.pitch += (pitch - look.pitch) * ease(4);
       look.eyeYaw += (eyeYaw - look.eyeYaw) * ease(14); look.eyePitch += (eyePitch - look.eyePitch) * ease(14);
       face.look(look.yaw, look.pitch, look.eyeYaw, look.eyePitch);
@@ -1183,6 +1194,7 @@
 
     function frame() {
       requestAnimationFrame(frame);
+      if (!RUN) { clock.getDelta(); return; }
       const dt = Math.min(clock.getDelta(), .05), t = clock.elapsedTime, st = S.state;
       const ease = (rate) => 1 - Math.exp(-dt * rate);  // frame-rate independent smoothing
       TIME.value = t;
@@ -1211,7 +1223,7 @@
       think += ((st === "thinking" ? 1 : 0) - think) * ease(3);
       const su = sheet.u;
       su.uAlpha.value = smooth(.3, .8, morph) * (st === "error" ? .4 : 1);
-      lean += ((st === "listening" ? 1.08 : 1) - lean) * ease(3);  // listening: the face leans in a little
+      lean += ((st === "listening" && !MINI ? 1.08 : 1) - lean) * ease(3);  // listening: the face leans in a little
       su.uPush.value = smooth(.45, 1, morph) * lean * sag;
       su.uReveal.value = smooth(.3, 1, morph) * 7;
       su.uThink.value = think;
@@ -1239,9 +1251,10 @@
 
     // camera: the orb framed on its own; the face from close-up (zoom 0) to a wide view of the sheet (zoom 1).
     // Fixed lens; the camera moves back to fit more.
-    const SHOWN = .74;  // top share of the screen above the conversation
+    const SHOWN = MINI ? .92 : .74;  // top share of the screen above the conversation (mini: no conversation)
     const FRAMES = { orb: { top: ORB_C.y + ORB_R * 2.05, bottom: ORB_C.y - ORB_R * 2.05 },
-                     close: { top: ORB_C.y + 2.0, bottom: ORB_C.y - 2.4 }, far: { top: ORB_C.y + 3.1, bottom: ORB_C.y - 4.8 } };
+                     close: MINI ? { top: ORB_C.y + 2.5, bottom: ORB_C.y - 2.5 } : { top: ORB_C.y + 2.0, bottom: ORB_C.y - 2.4 },
+                     far: { top: ORB_C.y + 3.1, bottom: ORB_C.y - 4.8 } };  // mini: the whole head, centred
     function place(m) {
       const lerp = (a, b, k) => a + (b - a) * k, { orb: o, close, far } = FRAMES;
       const top = lerp(o.top, lerp(close.top, far.top, zoom), m), bottom = lerp(o.bottom, lerp(close.bottom, far.bottom, zoom), m);
@@ -1263,6 +1276,7 @@
       if (e.target.closest?.(".log")) return;  // scrolling the conversation, not zooming
       zoomTo = Math.min(1, Math.max(0, zoomTo + e.deltaY * .0012));
     }, { passive: true });
+    if (MINI) zoom = zoomTo = 0;  // close-up of the face
     if (PARAMS.get("zoom") !== null) zoom = zoomTo = Math.min(1, Math.max(0, +PARAMS.get("zoom")));  // ?zoom=0..1
     if (PARAMS.get("look")) [S.mouseX, S.mouseY] = PARAMS.get("look").split(",").map(Number);    // ?look=x,y (-1..1)
     if (PARAMS.has("debug")) setTimeout(() => console.log("look", S.mouseX, S.mouseY, JSON.stringify(look), face?.debug?.()), 6000);

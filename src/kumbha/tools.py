@@ -30,7 +30,9 @@ from google.genai import types
 from pycaw.pycaw import AudioUtilities
 
 from kumbha import ROOT
+from kumbha import decide
 from kumbha import knowledge as K
+from kumbha import screen as S
 
 log = logging.getLogger(__name__)
 
@@ -131,25 +133,46 @@ def open_url(url: str) -> None:
         webbrowser.open(url)
 
 
-def show_new_window(before: set[int], hint: str = "", wait_s: float = 6.0) -> bool:
-    """Wait for a window that wasn't there before the launch and bring it in front of the card.
+OPEN_WAIT_S = 15.0  # how long an app gets to show its window before Kumbha says it didn't open (cold starts are slow)
+SPLASH_S = 2.5  # a new window that doesn't carry the app's name counts after this long (splash screens, odd titles)
 
-    New apps open behind the full-screen card otherwise. Prefers a window whose title or program
-    mentions `hint`; a short grace period lets splash screens give way to the real window."""
-    end, words = time.monotonic() + wait_s, [w for w in re.split(r"\W+", hint.lower()) if len(w) > 2]
+
+def show_new_window(before: set[int], hint: str = "", wait_s: float | None = None) -> tuple[int, str, str] | None:
+    """Wait for the app's window to appear, bring it to the front and return it; None if none showed up.
+
+    This is the check behind "Done": an app counts as open only when a window for it is really there.
+    - a new window whose title or program mentions `hint` counts at once;
+    - any other new window counts after SPLASH_S (splash screens, titles without the app's name), except File
+      Explorer's, which is what a failed launch opens ("Windows can't find...");
+    - a single-instance app that was already running shows the window it had: that counts too."""
+    words = [w for w in re.split(r"\W+", hint.lower()) if len(w) > 2]
+    named = lambda w: any(x in w[1].lower() or x in w[2] for x in words)
+    wait_s = OPEN_WAIT_S if wait_s is None else wait_s
+    start = time.monotonic()
+    end, first_new = start + wait_s, None
+    pick = None
     while time.monotonic() < end:
-        new = [w for w in windows() if w[0] not in before]
-        if new:
-            time.sleep(0.4)
-            new = [w for w in windows() if w[0] not in before] or new
-            pick = next((w for w in new if any(x in w[1].lower() or x in w[2] for x in words)), new[0])
+        wins = windows()
+        new = [w for w in wins if w[0] not in before and (w[2] != "explorer" or "explorer" in hint.lower())]
+        pick = next((w for w in new if named(w)), None)
+        if not pick and new:
+            first_new = first_new or time.monotonic()
+            if time.monotonic() - first_new > SPLASH_S:
+                pick = new[0]
+        if not pick and time.monotonic() - start > 2 and words and wins and wins[0][0] in before and named(wins[0]):
+            pick = wins[0]  # it was running already and came to the front
+        if pick:
+            time.sleep(0.4)  # a splash screen may hand over to the real window
+            later = [w for w in windows() if w[0] not in before and named(w)]
+            pick = later[0] if later else pick
             bring_front(pick[0])
             if pick[2] not in BROWSERS:
                 keep_front(pick[0])
-            log.debug("Brought to front: %s (%s)", pick[1], pick[2])
-            return True
+            log.debug("Opened and in front after %.1fs: %s (%s)", time.monotonic() - start, pick[1], pick[2])
+            return pick
         time.sleep(0.25)
-    return False
+    log.warning("No window for %r after %.0f s", hint, wait_s)
+    return None
 
 
 def windows(include_card: bool = False) -> list[tuple[int, str, str]]:
@@ -300,6 +323,12 @@ def short(title: str) -> str:
     return title if len(title) <= 40 else title[:37] + "..."
 
 
+def not_opened(name: str) -> dict:
+    """An app was started but no window appeared: say so, never "done"."""
+    return failed(f"{name} didn't open: no window appeared after {OPEN_WAIT_S:.0f} seconds. Say it didn't open; "
+                  f"don't say it's open.", summary=f"{name} didn't open")
+
+
 def done(summary: str, **extra) -> dict:
     return {"ok": True, "summary": summary, **extra}
 
@@ -332,6 +361,11 @@ DECLARATIONS = [types.FunctionDeclaration(name=n, description=d, parameters_json
                                        "app": {"type": "string", "description": "app or window name, e.g. chrome, spotify"}},
       "required": ["action"]}),
     ("screenshot", "Take a screenshot of the screen (saved in Pictures > Screenshots).", {"type": "object", "properties": {}}),
+    ("look_at_screen", "Look at what is on the screen right now and answer a question about it: what's open, what a "
+                       "page, message or error says, what something is. Use it whenever the person asks about "
+                       "something they see or says 'this', 'here' or 'on my screen'.",
+     {"type": "object", "properties": {"question": {"type": "string", "description": "what they want to know, e.g. 'What does this error say?'"}},
+      "required": ["question"]}),
     ("lock_pc", "Lock the computer.", {"type": "object", "properties": {}}),
     ("system_status", "Battery, CPU, memory and disk space of this PC.", {"type": "object", "properties": {}}),
     ("set_timer", "Set a timer or reminder; when it ends Kumbha says the message aloud. Give minutes for a duration, "
@@ -377,20 +411,23 @@ ANSWER_TOOLS = set(K.PURE)  # the ones that only look something up or work it ou
 class Tools:
     """The actions, and the password guard for the risky ones.
 
-    say(text) speaks (timers), notify(**event) updates the card, ask_password(what) -> bool asks the person."""
+    say(text) speaks (timers), notify(**event) updates the card, ask_password(what) -> bool asks for the password,
+    ask_yes(question) -> bool asks out loud before an action that reaches other people or loses work (decide.risk)."""
 
-    def __init__(self, say=None, notify=None, ask_password=None) -> None:
+    def __init__(self, say=None, notify=None, ask_password=None, ask_yes=None) -> None:
         self.say = say or (lambda text: None)
         self.notify = notify or (lambda **ev: None)
         self.ask_password = ask_password or (lambda what: False)
+        self.ask_yes = ask_yes or (lambda question: False)  # nobody to ask: risky actions don't run
         self.declarations = DECLARATIONS
         self.timers: list[threading.Timer] = []
+        self.screen_reader: S.ScreenReader | None = None
         self.apps: dict[str, tuple[str, str]] = {}
         self.apps_ready = threading.Event()
         threading.Thread(target=self._load_apps, daemon=True).start()
         self.actions = {"open_app": self.open_app, "open_website": self.open_website, "web_search": self.web_search,
                         "set_volume": self.set_volume, "set_brightness": self.set_brightness, "media": self.media,
-                        "window": self.window, "screenshot": self.screenshot, "lock_pc": self.lock_pc,
+                        "window": self.window, "screenshot": self.screenshot, "look_at_screen": self.look_at_screen, "lock_pc": self.lock_pc,
                         "system_status": self.system_status, "set_timer": self.set_timer,
                         "cancel_timers": self.cancel_timers, "phone_call": self.phone_call,
                         "save_contact": self.save_contact, "power": self.power, **K.PURE}
@@ -411,6 +448,15 @@ class Tools:
             return POWER[args["action"]][1]
         return None
 
+    def would_act(self, name: str, args: dict) -> bool:
+        """Only ask when the action would really happen: no question for a contact or window that isn't there."""
+        if name == "phone_call":
+            who = str(args.get("who", "")).strip()
+            return bool(PHONE_NUMBER.match(who) or find_contact(who, load_contacts()))
+        if name == "window" and args.get("action") == "close":
+            return find_window(args.get("app")) is not None
+        return True
+
     def run(self, name: str, args: dict) -> dict:
         fn = self.actions.get(name)
         if fn is None:
@@ -420,6 +466,12 @@ class Tools:
             log.warning("Action %s refused: no correct password", name)
             return failed("Cancelled: the password was not given or was wrong. Don't retry unless the person asks again.",
                           summary=f"{what}: cancelled")
+        if not what and decide.risk(name, args) >= decide.ASK_AT and self.would_act(name, args):
+            ask = decide.question(name, args)
+            if not self.ask_yes(ask):
+                log.info("Action %s %s not confirmed", name, args)
+                return failed("Cancelled: the person didn't say yes. Don't retry unless they ask again.",
+                              summary=f"{ask.rstrip('?')}: cancelled")
         try:
             result = fn(**args)
         except TypeError as e:  # the model sent arguments this action doesn't take
@@ -437,7 +489,8 @@ class Tools:
         before = {w[0] for w in windows()}
         if key in SPECIAL_APPS:
             os.startfile(SPECIAL_APPS[key])
-            show_new_window(before, name)
+            if not show_new_window(before, name):
+                return not_opened(name)
             return done(f"Opened {name}")
         self.apps_ready.wait(30)
         hit = match_app(key, self.apps)
@@ -455,11 +508,13 @@ class Tools:
             keep_front(running[0])
             return done(f"Opened {title}")
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
-        if not show_new_window(before, title):  # already running: bring the window it has
-            w = find_window(title)
-            if w:
-                bring_front(w[0])
-        return done(f"Opened {title}")
+        if show_new_window(before, title):
+            return done(f"Opened {title}")
+        w = app_window(title)  # it may have opened a window that doesn't say so straight away
+        if w:
+            bring_front(w[0])
+            return done(f"Opened {title}")
+        return not_opened(title)
 
     def open_website(self, url: str) -> dict:
         url = url.strip()
@@ -559,6 +614,25 @@ class Tools:
         if card:
             user32.ShowWindow(card, SW_RESTORE)
         return done("Screenshot saved in Pictures > Screenshots")
+
+    def look_at_screen(self, question: str = "") -> dict:
+        if not S.enabled():
+            return failed("Looking at the screen is turned off (KUMBHA_SCREEN=off).")
+        card = user32.FindWindowW(None, CARD_TITLE)
+        if card:  # the full-screen card steps aside so the picture shows what the person sees behind it
+            user32.ShowWindow(card, SW_MINIMIZE)
+            time.sleep(0.6)
+        try:
+            jpeg = S.grab()
+        finally:
+            if card:
+                user32.ShowWindow(card, SW_RESTORE)
+        if self.screen_reader is None:
+            self.screen_reader = S.ScreenReader()
+        answer = self.screen_reader.ask(jpeg, question)
+        if not answer:
+            return failed("Couldn't look at the screen: Gemini couldn't be reached or has no key.")
+        return done("Looked at the screen", answer=answer)
 
     def lock_pc(self) -> dict:
         user32.LockWorkStation()

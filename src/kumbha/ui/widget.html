@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="kumbha-token" content="__KUMBHA_TOKEN__"><!-- filled in by the app for this run -->
+<title>Kumbha widget</title>
+<style>
+  /* the tray widget: Kumbha on/off (that turns the hotkey on/off), Ravana, start with Windows, and how each part is doing */
+  :root { --rgb: 255, 59, 59; --line: rgba(255, 255, 255, .08); --muted: #8d8d93; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { background: transparent; height: 100%; overflow: hidden;
+               font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #f2f2f4; user-select: none; }
+  .panel { position: absolute; inset: 0; border-radius: 16px; background: #0d0d0f; border: 1px solid var(--line);
+           padding: 16px 16px 12px; display: flex; flex-direction: column; gap: 12px; }
+  header { display: flex; align-items: center; gap: 12px; }
+  .glyph { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: #1a1a1d; color: #fff; }
+  .glyph svg { width: 24px; height: 24px; }
+  .on .glyph { background: rgba(var(--rgb), .18); color: rgb(var(--rgb)); }
+  h1 { font-size: 15px; font-weight: 600; }
+  #status { font-size: 12px; color: var(--muted); }
+  .group { border-radius: 12px; background: #151518; border: 1px solid var(--line); }
+  .row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row .text { flex: 1; min-width: 0; }
+  .row b { display: block; font-weight: 500; }
+  .row small { display: block; color: var(--muted); font-size: 11.5px; }
+  /* switches */
+  .sw { position: relative; flex: none; width: 40px; height: 22px; border-radius: 11px; background: #3a3a40; border: 0; cursor: pointer;
+        transition: background .2s; }
+  .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff;
+               transition: transform .2s cubic-bezier(.3, 1.3, .5, 1); }
+  .sw[aria-checked="true"] { background: rgb(var(--rgb)); }
+  .sw#ravana[aria-checked="true"] { background: #2b8cff; }
+  .sw[aria-checked="true"]::after { transform: translateX(18px); }
+  .sw:disabled { opacity: .35; cursor: default; }
+  /* health */
+  h2 { font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 0 2px; }
+  .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #55555c; }
+  .dot.ok { background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, .6); }
+  .dot.warn { background: #fbbf24; }
+  .dot.bad { background: #f87171; }
+  .health .row { padding: 7px 12px; }
+  .health .val { color: var(--muted); font-size: 11.5px; text-align: right; max-width: 170px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  footer { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 11.5px; padding: 0 2px; }
+  footer button { font: inherit; color: #f2f2f4; background: #1d1d21; border: 1px solid var(--line); border-radius: 8px;
+                  padding: 4px 12px; cursor: pointer; }
+  footer button:hover { background: rgba(var(--rgb), .25); }
+</style>
+</head>
+<body>
+<div class="panel" id="panel">
+  <header>
+    <div class="glyph" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 8V6a3 3 0 0 1 3-3h2M16 3h2a3 3 0 0 1 3 3v2M21 16v2a3 3 0 0 1-3 3h-2M8 21H6a3 3 0 0 1-3-3v-2"/>
+        <path d="M9 9v1.5M15 9v1.5M12 9v4h-1M9.5 16a3.5 3.5 0 0 0 5 0"/></svg>
+    </div>
+    <div><h1>Kumbha</h1><div id="status">Connecting…</div></div>
+  </header>
+
+  <div class="group">
+    <div class="row"><div class="text"><b>Kumbha</b><small id="hotkey-note">The hotkey wakes him and ends the talk</small></div>
+      <button class="sw" id="kumbha" role="switch" aria-checked="false" aria-label="Kumbha on"></button></div>
+    <div class="row"><div class="text"><b>Subtitles</b><small>His words in the island while he talks</small></div>
+      <button class="sw" id="subtitles" role="switch" aria-checked="false" aria-label="Subtitles on"></button></div>
+  </div>
+
+  <h2>Model health</h2>
+  <div class="group health" id="health"></div>
+
+  <div class="group">
+    <div class="row"><div class="text"><b id="ravana-name">Ravana</b><small id="ravana-note">Chat character, on Gemini</small></div>
+      <button class="sw" id="ravana" role="switch" aria-checked="false" aria-label="Ravana on"></button></div>
+    <div class="row"><div class="text"><b>English</b><small>Off: he talks Tanglish. Or say "talk in English"</small></div>
+      <button class="sw" id="english" role="switch" aria-checked="false" aria-label="Ravana talks English"></button></div>
+  </div>
+
+  <footer><span id="version"></span><button id="quit">Quit Kumbha</button></footer>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const TOKEN = document.querySelector('meta[name="kumbha-token"]').content;
+  const H = { "Content-Type": "application/json", "X-Kumbha-Token": TOKEN };
+  const post = (path, body = {}) => fetch(path, { method: "POST", headers: H, body: JSON.stringify(body) });
+  const api = () => window.pywebview?.api;
+
+  function render(h) {
+    document.body.classList.toggle("on", h.kumbha);
+    $("status").textContent = h.status;
+    for (const k of KEYS) $(k).setAttribute("aria-checked", String(!!h[k]));
+    $("ravana-name").textContent = h.chat_name;
+    $("ravana").disabled = !h.ravana_possible;
+    $("ravana-note").textContent = h.ravana_possible ? 'Chat character: say "switch to ' + h.chat_name + '"' : "Needs a Gemini key in .env";
+    $("hotkey-note").textContent = `${h.hotkey} wakes him; press it again to end`;
+    $("health").replaceChildren(...h.parts.map((p) => {
+      const row = document.createElement("div");
+      row.className = "row";
+      row.innerHTML = `<span class="dot ${p.level}"></span><span class="text"></span><span class="val"></span>`;
+      row.querySelector(".text").textContent = p.name;
+      row.querySelector(".val").textContent = p.detail;
+      row.querySelector(".val").title = p.detail;
+      return row;
+    }));
+    $("version").textContent = h.version;
+  }
+  async function refresh() {
+    try {
+      const r = await fetch("/api/health", { headers: H });
+      if (r.ok) render(await r.json());
+      else if (r.status === 403) location.reload();  // the app restarted: new token
+    } catch { $("status").textContent = "The app isn't answering"; }
+  }
+  const KEYS = ["kumbha", "subtitles", "ravana", "english"];
+  for (const k of KEYS) {
+    $(k).onclick = async () => {
+      const on = $(k).getAttribute("aria-checked") !== "true";
+      $(k).setAttribute("aria-checked", String(on));  // feels instant; the refresh confirms it
+      await post("/api/settings", { [k]: on });
+      refresh();
+    };
+  }
+  $("quit").onclick = () => post("/api/quit");
+  addEventListener("blur", () => api()?.hide());  // closes like a tray flyout when you click elsewhere
+  addEventListener("keydown", (e) => { if (e.key === "Escape") api()?.hide(); });
+  addEventListener("focus", refresh);
+  refresh();
+  setInterval(() => document.hasFocus() && refresh(), 2000);
+</script>
+</body>
+</html>

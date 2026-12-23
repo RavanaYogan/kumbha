@@ -1,12 +1,15 @@
 """Kumbha card: always running, woken by a hotkey, talks back, sleeps again.
 
-Run:  uv run kumbha [--no-window]      (or: uv run python -m kumbha.app)
-Serves http://127.0.0.1:8765 and opens it as an app window.
+Run:  uv run kumbha [--card] [--no-window]      (or: uv run python -m kumbha.app; pythonw for no console)
+Serves http://127.0.0.1:8765. By default Kumbha lives in the tray (kumbha.shell): a Face ID icon whose widget turns
+him and Ravana on or off, and an island under the notch that shows his face while he's awake. --card (or
+KUMBHA_UI=card) opens the old full-screen card instead.
 
 Flow:  asleep --wake phrase or hotkey--> greeting --> listening --> thinking/speaking --> listening (follow-up) --> asleep
 - "Hey Kumbha" or "Wake up, Kumbhakarna" wakes him from standby (VOICE_WAKE=off turns that off), and so does
-  KUMBHA_HOTKEY (.env, default ctrl+alt+k); pressed again while he talks it cuts him off, pressed while he
-  listens it sends him back to sleep. Typing in the card also wakes him (without a greeting).
+  KUMBHA_HOTKEY (.env, default ctrl+alt+k). Pressed again while he's awake (listening, thinking or talking), the
+  same key ends the conversation: he stops, says "Thank you. Bye, Master." and goes back to standby.
+  Typing in the card also wakes him (without a greeting).
 - Talking over Kumbha (BARGE_IN=on) stops the playback and he listens again. Best with headphones.
 - "That's all", "go to sleep", "thanks Kumbha" or FOLLOW_UP_S seconds of silence end the conversation.
   With Ravana (the chat character) it's conversation mode: he keeps listening for CHAT_IDLE_S seconds of silence.
@@ -27,6 +30,7 @@ import logging
 import os
 import queue
 import random
+import re
 import secrets
 import shutil
 import socket
@@ -39,14 +43,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-import keyboard
 import psutil
 import requests
 from dotenv import load_dotenv
+from google.genai import types
 
 from kumbha import ROOT
 from kumbha import assistant as A
 from kumbha import brains as B
+from kumbha import decide
+from kumbha import hotkey as H
+from kumbha import playback
+from kumbha import tamil
 from kumbha import tools as T
 from kumbha import voices as V
 from kumbha.log import setup_logging
@@ -59,13 +67,14 @@ ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}  # Host header check 
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
 TOKEN = secrets.token_urlsafe(32)  # new every run; only the card's own page gets it
 TOKEN_SLOT = b"__KUMBHA_TOKEN__"  # placeholder in index.html
-API = {"/api/text", "/api/wake", "/api/stop", "/api/password"}
+API = {"/api/text", "/api/wake", "/api/stop", "/api/password", "/api/settings", "/api/quit"}
+PAGES = {"/": "index.html", "/island": "island.html", "/widget": "widget.html"}  # served with this run's token
 MAX_BODY, MAX_TEXT, MAX_CODE = 16 * 1024, 2000, 128  # bytes; characters
 DRAIN_MAX = 64 * 1024  # a refused request's body is read and dropped up to this size, so the refusal arrives cleanly
 PAGE_HEADERS = {  # the card may only load its own files and can't be framed by other sites
     "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-                               "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-    "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+                               "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+    "X-Frame-Options": "SAMEORIGIN", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}  # the island frames the face
 UI = Path(__file__).parent / "ui" / "index.html"
 VOICE_SERVER_LOG = ROOT / "engines" / "voice_server.log"
 WINDOW_TITLE = "Kumbha"
@@ -73,6 +82,7 @@ VENDOR_TYPES = {".js": "text/javascript", ".obj": "text/plain", ".glb": "model/g
 EDGE_PROFILE = ROOT / "data" / "edge"
 load_dotenv(ROOT / ".env")
 FULLSCREEN = os.getenv("CARD", "fullscreen").strip().lower() != "window"
+UI_MODE = os.getenv("KUMBHA_UI", "island").strip().lower()  # island (tray + island under the notch) or card
 HOTKEY = os.getenv("KUMBHA_HOTKEY", "ctrl+alt+k").strip() or "ctrl+alt+k"
 # standby: listen for "Hey Kumbha" / "Wake up, Kumbhakarna" (what's heard then is never kept or logged)
 VOICE_WAKE = os.getenv("VOICE_WAKE", "on").strip().lower() not in ("off", "0", "no", "false")
@@ -83,6 +93,7 @@ BARGE_IN = os.getenv("BARGE_IN", "on").strip().lower() != "off"
 WHISPER = os.getenv("WHISPER_MODEL", "medium.en")  # best on the owner's accent (19 Nov: 15% word errors vs 18% small.en)
 PASSWORD = os.getenv("KUMBHA_PASSWORD", "").strip()  # for shutdown/restart/sign-out; never logged, stored or sent to the model
 PASSWORD_WAIT_S = 30  # how long Kumbha waits for the password to be typed
+CONFIRM_WAIT_S = 8  # how long Kumbha waits for a yes or no before a risky action
 
 
 def voice_server_up() -> bool:
@@ -166,6 +177,7 @@ class Hub:
         self.clients: list[queue.Queue] = []
         self.lock = threading.Lock()
         self.sticky: dict[str, dict] = {}  # latest state/mic/ready, replayed to new windows
+        self.listeners: list = []  # called with every event (the tray icon and the island window)
 
     def connect(self) -> queue.Queue:
         q: queue.Queue = queue.Queue()
@@ -180,11 +192,16 @@ class Hub:
             self.clients.remove(q)
 
     def emit(self, **ev) -> None:
-        if ev["type"] in {"state", "mic", "ready", "character"}:
+        if ev["type"] in {"state", "mic", "ready", "character", "settings"}:
             self.sticky[ev["type"]] = ev
         with self.lock:
             for q in self.clients:
                 q.put(ev)
+        for f in self.listeners:
+            try:
+                f(ev)
+            except Exception:
+                log.exception("Event listener failed")
 
 
 class Engine:
@@ -195,14 +212,23 @@ class Engine:
         self.inbox: queue.Queue = queue.Queue()
         self.wake = threading.Event()  # hotkey or typed text: wakes him up, or ends listening early
         self.cut = threading.Event()  # set to cut the current reply short
+        self.ending = threading.Event()  # the hotkey was pressed while awake: say goodbye and go to standby
+        self.on = threading.Event()  # Kumbha switched on in the tray (the hotkey and the wake word work)
+        self.on.set()
+        self.ravana_on = not B.LOCAL_ONLY  # the chat character may be switched to (the tray's Ravana switch)
         self.phase = "starting"
         self.speaker: A.Speaker | None = None
         self.tools: T.Tools | None = None
         self.ear: A.Listener | None = None
         self.stt = None
-        self.asking = False  # waiting for the password: barge-in is paused
+        self.tamil_ear: A.TamilEar | None = None  # Tamil speech, in Tamil script (TAMIL_EAR)
+        self.pc = playback.PcCheck()  # tells the PC's own sound (videos, calls, samples, Kumbha) from the owner
+        self.asking = False  # waiting for the password or a yes: barge-in is paused
         self.secret: str | None = None  # a password typed in the card
         self.who = "kumbha"  # who answers: "kumbha" (commands) or "chat" (the conversation character)
+        self.chat_language = B.chat_language()  # "tanglish" or "english" (the widget switch, or "talk in English")
+        self.hand_over = False  # Ravana called switch_to_kumbha
+        self.on_setting = lambda key, on: None  # Controls saves a switch changed by voice
         self.brains: dict[str, B.Brain] = {}
         self.voices: dict = {}
 
@@ -215,8 +241,8 @@ class Engine:
 
     def switch(self, who: str) -> bool:
         """Hand the conversation to Kumbha or the chat character: brain, voice and the card's look."""
-        if who == "chat" and B.LOCAL_ONLY:
-            self.speaker.say(f"{B.chat_name()} is switched off for now. I'll answer everything myself.")
+        if who == "chat" and not self.ravana_on:
+            self.speaker.say(f"{B.chat_name()} is switched off. Turn him on in the tray, or I'll answer myself.")
             return False
         if who == "chat" and "chat" not in self.brains:
             self.speaker.say("The chat assistant isn't set up yet. It needs a Gemini key in the settings file.")
@@ -251,12 +277,91 @@ class Engine:
         self.inbox.put(text)
         self.wake.set()
 
+    def set_on(self, on: bool) -> None:
+        """Kumbha on or off (the tray). Off: he says goodbye if awake, stops listening for the wake word and the
+        hotkey does nothing until he's turned on again."""
+        if on:
+            self.on.set()
+            return
+        self.on.clear()
+        if self.phase not in ("asleep", "starting", "error", "off"):
+            self.hotkey()  # ends the conversation with a goodbye
+        self.wake.set()  # stops listening for the wake word
+
+    def set_ravana(self, on: bool) -> None:
+        self.ravana_on = on
+        if not on and self.who == "chat" and self.speaker:
+            self.switch("kumbha")
+
+    def set_chat_language(self, language: str) -> None:
+        self.chat_language = language
+        if "chat" in self.brains:
+            B.set_chat_language(self.brains["chat"], language)
+
+    def chat_ready(self) -> bool:
+        """The chat character can be switched to: switched on in the tray and his brain loaded."""
+        return self.ravana_on and "chat" in self.brains
+
+    def health(self) -> list[dict]:
+        """How each part is doing, for the tray widget: name, level (ok, warn, bad, off) and a short detail."""
+        parts = []
+        brain = self.brains.get("kumbha")
+        if brain is None:
+            parts.append({"name": "Brain", "level": "warn", "detail": "loading"})
+        elif isinstance(brain, B.OllamaBrain):
+            try:
+                loaded = [m.get("name", "") for m in requests.get(f"{brain.url}/api/ps", timeout=0.6).json().get("models", [])]
+                up = any(n.split(":")[0] == brain.model.split(":")[0] for n in loaded)
+                parts.append({"name": "Brain", "level": "ok" if up else "warn",
+                              "detail": f"{brain.model} {'on the GPU' if up else '(loads on first use)'}"})
+            except (requests.RequestException, ValueError):
+                parts.append({"name": "Brain", "level": "bad", "detail": "Ollama isn't running"})
+        else:
+            parts.append({"name": "Brain", "level": "ok", "detail": brain.label})
+        helper = getattr(brain, "helper", None) or self.brains.get("chat")
+        if isinstance(helper, B.GeminiBrain):
+            rest = [m for m in helper.models if helper.resting.get(m, 0) > time.monotonic()]
+            parts.append({"name": "Gemini", "level": "ok" if len(rest) < len(helper.models) else "warn",
+                          "detail": f"{len(rest)} of {len(helper.models)} models out of quota" if rest else "ready"})
+        else:
+            parts.append({"name": "Gemini", "level": "off", "detail": "no key, or switched off"})
+        parts.append({"name": "Ears", "level": "ok" if self.stt else "warn", "detail": f"Whisper {WHISPER} on the GPU" if self.stt else "loading"})
+        if self.speaker:
+            t = getattr(self.speaker, "last_tts", None)
+            parts.append({"name": "Voice", "level": "ok" if t is None or t < 2 else "warn",
+                          "detail": self.speaker.voice.label + (f", last line {t:.1f} s" if t is not None else "")})
+        else:
+            parts.append({"name": "Voice", "level": "warn", "detail": "loading"})
+        parts.append({"name": "Microphone", "level": "ok" if self.ear else "warn",
+                      "detail": ("hears \"Hey Kumbha\"" if VOICE_WAKE else "hotkey only") if self.ear else "loading"})
+        return parts
+
     def hotkey(self) -> None:
+        """Asleep: wake up. Awake: the same key ends the conversation, with a goodbye.
+        While the password is asked for it cancels that instead."""
         log.info("Hotkey while %s", self.phase)
-        if self.phase in ("thinking", "speaking"):
-            self.interrupt()
-        else:  # asleep: wake up; listening: stop listening and go back to sleep
+        if not self.on.is_set():
+            return
+        if self.phase in ("asleep", "starting", "error") or self.asking:
             self.wake.set()
+            return
+        self.ending.set()
+        if self.speaker:  # stop whatever he's saying or about to say
+            self.cut.set()
+            self.speaker.stop()
+            self.hub.emit(type="interrupted")
+        self.wake.set()
+
+    def bye(self) -> None:
+        """The hotkey ended the conversation: one short goodbye, then standby."""
+        log.info("Conversation ended by the hotkey")
+        self.ending.clear()
+        self.speaker.stop()
+        msg = f"Thank you. Bye, {A.title()}." if self.who == "kumbha" else "Okay, bye. Talk soon."
+        self.hub.emit(type="delta", text=msg)
+        self.hub.emit(type="done")
+        self.speaker.say(msg)
+        self.speaker.wait()
 
     def interrupt(self) -> None:
         if self.phase in ("thinking", "speaking") and self.speaker:
@@ -300,6 +405,69 @@ class Engine:
             self.hub.emit(type="password", what=None)
             self.state("thinking")
 
+    def from_pc(self, audio, heard: str) -> bool:
+        """The turn came out of the PC's speakers (a video, a call, a voice sample, his own voice): not the owner."""
+        def transcribe(played):
+            segs = self.stt.transcribe(played, language="en", beam_size=1, vad_filter=True,
+                                       hotwords=A.hotwords(self.chat_ready()))[0]
+            return " ".join(seg.text for seg in segs).strip()
+        try:
+            if self.pc.from_pc(audio, self.ear.last_end, heard, transcribe):
+                log.info("Ignored %r: the PC's speakers said it", heard)
+                return True
+        except Exception:
+            log.exception("Checking the PC's own sound failed")
+        return False
+
+    def hear(self, audio, keep: bool = True) -> str:
+        """What was said: in Tamil script when the Tamil ear hears Tamil, else in English."""
+        if self.tamil_ear:
+            try:
+                if text := self.tamil_ear.hear(audio):
+                    if keep:
+                        A.save_heard(audio, text)
+                    return text
+            except Exception:
+                log.exception("The Tamil ear failed: English only from now on")
+                self.tamil_ear = None
+        return A.transcribe(self.stt, audio, keep=keep, chat=self.chat_ready())
+
+    def ask_yes(self, question: str) -> bool:
+        """Before an action that reaches other people or loses work (a call, closing a window): ask out loud and
+        take a spoken or typed yes, in English, Tamil or Tanglish ("aama", "venaam"). An unclear answer is asked
+        once more; then, like silence for CONFIRM_WAIT_S or the hotkey, it means no."""
+        self.asking = True
+        self.ear.hold.set()  # the barge-in watcher leaves the mic to this question
+        try:
+            self.speaker.wait()  # let him finish the sentence he started
+            for ask in (question, "Sorry, yes or no?"):
+                self.hub.emit(type="delta", text=f" {ask}")
+                self.speaker.say(ask)
+                self.speaker.wait()
+                self.state("listening", f"Say yes or no: {question}")
+                self.wake.clear()
+                audio = self.ear.listen(stop=self.wake, wait_s=CONFIRM_WAIT_S, max_s=6.0)
+                self.wake.clear()
+                typed = self._typed()
+                if self.ending.is_set() or (audio is None and typed is None):
+                    log.info("No answer to '%s': not doing it", question)
+                    return False
+                said = typed if typed is not None else self.hear(audio, keep=False)
+                if said and typed is None and (self.speaker.is_echo(said) or self.from_pc(audio, said)):
+                    said = ""
+                answer = decide.yes_no(said)
+                log.info("Asked '%s', heard %r: %s", question, said, {True: "yes", False: "no", None: "unclear"}[answer])
+                if answer is not None:
+                    if not answer:
+                        self.speaker.say("Okay, I won't.")
+                    return answer
+            self.speaker.say("I'll leave it, then.")
+            return False
+        finally:
+            self.asking = False
+            self.ear.hold.clear()
+            self.state("thinking")
+
     def run(self) -> None:
         try:
             self._run()
@@ -314,23 +482,30 @@ class Engine:
         self.hub.emit(type="mic", on=False)
         self.state("starting", "Waking up the brain")
         self.brains["kumbha"] = brain = B.kumbha_brain(B.Memory())
-        if B.LOCAL_ONLY:  # one local brain for everything: no Gemini, no chat character
-            log.info("LOCAL_ONLY: %s answers everything; %s and Gemini are off", brain.label, B.chat_name())
-        else:
-            try:  # the chat character: its own Gemini key and its own memory file
-                self.brains["chat"] = B.chat_brain(B.Memory(B.CHAT_DB_FILE, who=B.chat_name()))
-            except RuntimeError as e:
-                log.warning("Chat character off: %s", e)
+        if B.LOCAL_ONLY:  # one local brain answers everything (Gemini only for hard questions)
+            log.info("LOCAL_ONLY: %s answers everything; %s starts switched off", brain.label, B.chat_name())
+        try:  # the chat character: Gemini and his own memory file (switched on and off in the tray)
+            self.brains["chat"] = B.chat_brain(B.Memory(B.CHAT_DB_FILE, who=B.chat_name()), self.chat_language)
+        except RuntimeError as e:
+            log.warning("Chat character unavailable: %s", e)
         self.state("starting", "Loading the voice")
         voice = V.make_voice()
         self.voices = {"kumbha": voice, "chat": V.make_chat_voice(voice)}
+        if isinstance(voice, V.ParlerVoice):
+            voice.prepare(A.FILLERS + ["Okay, I won't.", "I'll leave it, then.", "Alright, talk to you later."])
         if voice.name == "clone" and not ensure_voice_server():
             self.state("starting", "Voice server failed - text replies only")
         self.speaker = A.Speaker(voice, on_speaking=lambda: self.state("speaking"),
-                                 on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay))
-        self.tools = T.Tools(say=self.speaker.say, notify=self.hub.emit, ask_password=self.ask_password)
+                                 on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay),
+                                 on_line=lambda text, start, length: self.hub.emit(
+                                     type="line", text=tamil.to_tanglish(text), start=start, length=length))
+        self.tools = T.Tools(say=self.speaker.say, notify=self.hub.emit, ask_password=self.ask_password,
+                             ask_yes=self.ask_yes)
         self.state("starting", "Loading the ears")
         stt = self.stt = A.WhisperModel(WHISPER, device="cuda", compute_type="float16")
+        if A.TAMIL_EAR:
+            self.tamil_ear = A.TamilEar()
+            threading.Thread(target=self.tamil_ear.load, daemon=True).start()
         ear = self.ear = A.Listener()
         ear.calibrate()
         self.hub.emit(type="character", who="kumbha", name=NAME)
@@ -338,8 +513,16 @@ class Engine:
         log.info("Ready. %s to talk.", f'Say "Hey Kumbha" or press {HOTKEY}' if VOICE_WAKE else f"Press {HOTKEY}")
 
         while True:
+            if not self.on.is_set():
+                self.state("off", "Kumbha is off. Turn him on in the tray.")
+                self.on.wait()
+                self.wake.clear()
             self.state("asleep", f'Say "Hey Kumbha" or press {HOTKEY}' if VOICE_WAKE else f"Press {HOTKEY} to talk, or type below")
             said = self._sleep(stt, ear)
+            if not self.on.is_set():  # switched off while in standby
+                while self._typed() is not None:
+                    pass
+                continue
             typed = self._typed()
             if said is not None and self.who != "kumbha":  # called by name: he answers, not the chat character
                 self.switch("kumbha")
@@ -354,6 +537,8 @@ class Engine:
             with ear.session():  # one open mic for the whole conversation (closed again in standby)
                 self._conversation(stt, ear, typed)
             self.hub.emit(type="mic", on=False)
+            self.ending.clear()
+            self.wake.clear()  # a second press during the goodbye mustn't wake him straight back up
 
     def _sleep(self, stt, ear: A.Listener) -> str | None:
         """Standby until the hotkey, typed text or (VOICE_WAKE) a spoken wake phrase. Returns what was said after
@@ -366,7 +551,9 @@ class Engine:
                         audio = ear.listen(stop=self.wake, max_s=8.0)
                         if audio is None:
                             break
-                        rest = A.wake_rest(A.transcribe(stt, audio, keep=False))
+                        rest = A.wake_heard(stt, audio, chat=self.chat_ready())
+                        if rest is not None and self.from_pc(audio, f"Kumbha {rest}"):
+                            continue
                         if rest is not None:
                             log.info("Woken by voice")
                             return rest
@@ -389,6 +576,9 @@ class Engine:
         """Answer until the person is done: silence, a sleep phrase or the hotkey while listening.
         "Switch to the other mode", "hey Kumbha", "wake up, Kumbhakarna" and the like hand over between the two characters."""
         while True:
+            if self.ending.is_set():  # the hotkey, pressed while he was greeting, thinking or talking
+                self.bye()
+                return
             if text is None:
                 chat = self.who == "chat"  # conversation mode: just talk, no wake word, until a long silence
                 self.state("listening", "Conversation mode - just talk" if chat else "I'm listening")
@@ -397,12 +587,15 @@ class Engine:
                 self.wake.clear()
                 text = self._typed()
                 if audio is None and text is None:  # silence or hotkey: back to sleep
-                    log.info("Conversation over")
+                    if self.ending.is_set():
+                        self.bye()
+                    else:
+                        log.info("Conversation over")
                     return
                 if audio is not None:
                     self.state("thinking", "Transcribing")
                     try:
-                        text = A.transcribe(stt, audio)
+                        text = self.hear(audio)
                     except Exception as e:  # e.g. a CUDA library problem; say so and go back to sleep
                         log.exception("Transcription failed")
                         self.hub.emit(type="delta", text=f"(I couldn't hear that: {e})")
@@ -413,6 +606,8 @@ class Engine:
                     if text and self.speaker.is_echo(text) and not spoken_command(text):  # the mic heard Kumbha herself
                         log.info("Ignored my own voice: %r", text)
                         text = ""
+                    if text and self.from_pc(audio, text):  # a video, a call or a sample playing on the PC
+                        text = ""
                     if not text:
                         text = None
                         continue
@@ -422,12 +617,22 @@ class Engine:
                 self.hub.emit(type="user", text=text)
                 log.info("You: %s", text)
                 if self.switch(who) and not rest:
-                    self.speaker.say(self.hello() if who == "chat" else f"Kumbhakarna is awake, {A.title()}. Ready for your command.")
+                    self.speaker.say(self.hello())
                 self.speaker.wait()
                 self.hub.emit(type="done")
                 text = rest or None
                 continue
-            if A.SLEEP_WORDS.search(text):
+            language = A.parse_language(text)
+            if language:  # "talk in English" / "Tanglish-la pesu": Ravana's language, kept in settings
+                self.hub.emit(type="user", text=tamil.to_tanglish(text))
+                log.info("You: %s", text)
+                self.on_setting("english", language == "english")
+                self.speaker.say("Okay, I'll talk in English now." if language == "english" else "சரி, இனிமே Tanglish-ல பேசறேன்.")
+                self.speaker.wait()
+                self.hub.emit(type="done")
+                text = None
+                continue
+            if A.is_goodbye(text):
                 self.hub.emit(type="user", text=text)
                 log.info("You: %s", text)
                 self.speaker.say(A.goodbye() if self.who == "kumbha" else random.choice(["Talk soon.", "Okay, see you later."]))
@@ -435,9 +640,17 @@ class Engine:
                 return
             self._answer(ear, text)
             text = None
+            if self.hand_over:  # Ravana understood that they want Kumbha
+                self.hand_over = False
+                if self.switch("kumbha"):
+                    self.speaker.say(self.hello())
+                    self.speaker.wait()
+
+    def _want_kumbha(self) -> None:
+        self.hand_over = True  # done once Ravana's reply is over
 
     def _answer(self, ear: A.Listener, text: str) -> None:
-        self.hub.emit(type="user", text=text)
+        self.hub.emit(type="user", text=tamil.to_tanglish(text))  # Tamil speech is shown in Tanglish
         self.state("thinking")
         self.cut.clear()
         done = threading.Event()
@@ -453,14 +666,24 @@ class Engine:
                         time.sleep(0.1)
             watcher = threading.Thread(target=watch, daemon=True)
             watcher.start()
+        shown = tamil.TanglishStream()  # Ravana writes Tamil in Tamil script (for his voice); people read Tanglish
+
+        def show(piece: str) -> None:
+            if piece:
+                self.hub.emit(type="delta", text=piece)
+
         try:
-            A.reply(self.brain, self.speaker, text, abort=self.cut,
-                    on_text=lambda p: self.hub.emit(type="delta", text=p),
-                    on_thought=self.thought,
-                    on_remember=lambda f: self.hub.emit(type="remembered", text=f),
-                    tools=self.tools if self.who == "kumbha" else None,  # only Kumbha touches the computer
-                    on_action=lambda name, r: self.hub.emit(type="action", ok=bool(r.get("ok")),
-                                                            text=r.get("summary") or r.get("error") or name))
+            answer = A.reply(self.brain, self.speaker, text, abort=self.cut,
+                             on_text=lambda p: show(shown.feed(p)),
+                             on_thought=self.thought,
+                             on_remember=lambda f: self.hub.emit(type="remembered", text=f),
+                             # both work the computer; risky actions still ask first (tools.Tools.run)
+                             tools=self.tools if self.who == "kumbha" else ChatTools(self.tools, self._want_kumbha, text),
+                             on_action=lambda name, r: self.hub.emit(type="action", ok=bool(r.get("ok")),
+                                                                     text=r.get("summary") or r.get("error") or name))
+            if self.who == "chat" and not self.hand_over and ChatTools.only_claimed(text, answer):
+                log.info("Ravana said he switched without doing it: switching")
+                self.hand_over = True
         except Exception as e:  # e.g. rate limit, no credits or no internet; keep the loop alive
             log.exception("Reply failed")
             code = getattr(e, "code", None)
@@ -479,14 +702,68 @@ class Engine:
             done.set()
             if watcher:
                 watcher.join(timeout=1)
+        show(shown.flush())
         self.hub.emit(type="done")
+
+
+class ChatTools:
+    """The chat character's tools: Kumbha's actions except looking at the screen, and handing over to Kumbha."""
+
+    KUMBHA_ONLY = {"look_at_screen"}  # the owner's choice: Ravana never sees the screen
+
+    SWITCH = types.FunctionDeclaration(
+        name="switch_to_kumbha", parameters_json_schema={"type": "object", "properties": {}},
+        description="Hand the conversation to Kumbha (Kumbhakarna), the other assistant. Use it whenever the person asks "
+                    "for Kumbha, wants to talk to him or wants to switch to him, in what they say now (not earlier).")
+    # the turn must hold something like his name, or "switch": the model once handed over because of an older turn
+    ASKED = re.compile(rf"{A.KUMBHA_HEARD}|\b\w?[uo]+mb\w*|\b(?:switch\w*|change|swap|other|assistant|commander)\b|"
+                       r"கும்ப|மாறு|மாத்து|ஸ்விட்ச்|சுவிட்ச்", re.I)
+
+    # "I've switched to Kumbha": some models say it and don't call the tool
+    CLAIMED = re.compile(rf"(?:switch(?:ed|ing)|chang(?:ed|ing)|handing)\b[^.!?]*\b{A.KUMBHA_HEARD}|"
+                         rf"(?:{A.KUMBHA_HEARD}|கும்ப)[^.!?]{{0,25}}(?:மாறிட்ட|மாறியாச்சு|மாத்திட்ட|மாத்துற|மாறுற|வந்துட்ட|கூப்பிடுற)", re.I)
+
+    @classmethod
+    def only_claimed(cls, said: str, answer: str) -> bool:
+        return bool(cls.ASKED.search(said) and cls.CLAIMED.search(answer))
+
+    def __init__(self, tools: T.Tools, hand_over, said: str) -> None:
+        self.tools, self.hand_over, self.said = tools, hand_over, said
+        self.declarations = [d for d in tools.declarations if d.name not in self.KUMBHA_ONLY]
+        if self.ASKED.search(said):  # offered on every turn, he tried to hand over on plain questions too
+            self.declarations.append(self.SWITCH)
+
+    def run(self, name: str, args: dict) -> dict:
+        if name in self.KUMBHA_ONLY:
+            return {"ok": False, "summary": "Only Kumbha looks at the screen", "error": "You can't see the screen, only "
+                    "Kumbha can. Tell them to ask Kumbha."}
+        if name != self.SWITCH.name:
+            return self.tools.run(name, args)
+        if not self.ASKED.search(self.said):
+            log.info("Not handing over to Kumbha: %r doesn't ask for him", self.said)
+            return {"ok": False, "summary": "Still Ravana", "error": "They didn't ask for Kumbha just now. You're still "
+                    "the one talking: answer what they said."}
+        log.info("Handing over to Kumbha")
+        self.hand_over()
+        return {"ok": True, "summary": "Switching to Kumbha", "note": "Kumbha speaks next. Say at most two words."}
 
 
 def spoken_command(text: str) -> bool:
     """A switch or sleep phrase of two words or more. It's acted on even when it matches what Kumbha just said:
     she tells you to "say switch to Ravana", and you saying it back isn't an echo. (A lone name still can be.)"""
     t = A.normalize_wake(text)
-    return len(A.plain(t).split()) >= 2 and (A.parse_switch(t, "kumbha")[0] is not None or bool(A.SLEEP_WORDS.search(t)))
+    return len(A.plain(t).split()) >= 2 and (A.parse_switch(t, "kumbha")[0] is not None or A.is_goodbye(t))
+
+
+def raise_priority() -> None:
+    """Above-normal CPU priority. The voice (Kokoro) runs on the CPU: when other programs keep the cores busy
+    (the card's animation, a browser, a build) a one-second sentence took 2-9 s to make instead of 0.4 s.
+    Measured with every core busy: 1.9 s at normal priority, 0.5 s above normal."""
+    try:
+        psutil.Process().nice(psutil.ABOVE_NORMAL_PRIORITY_CLASS if os.name == "nt" else -5)
+        log.info("CPU priority: above normal")
+    except (psutil.Error, OSError, AttributeError) as e:
+        log.warning("Couldn't raise the CPU priority: %s", e)
 
 
 def already_running() -> bool:
@@ -506,7 +783,7 @@ def token_ok(given: str | None) -> bool:
     return bool(given) and hmac.compare_digest(given.encode(), TOKEN.encode())
 
 
-def make_handler(hub: Hub, engine: Engine):
+def make_handler(hub: Hub, engine: Engine, controls: "Controls"):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args) -> None:
             log.debug("HTTP %s", fmt % args)
@@ -553,8 +830,13 @@ def make_handler(hub: Hub, engine: Engine):
                 return self._refuse(403, "unexpected Host header")
             url = urlsplit(self.path)
             path = url.path  # the card is opened as /?full=1
-            if path == "/":
-                self._send(200, UI.read_bytes().replace(TOKEN_SLOT, TOKEN.encode()), "text/html; charset=utf-8", PAGE_HEADERS)
+            if path in PAGES:
+                page = (UI.parent / PAGES[path]).read_bytes().replace(TOKEN_SLOT, TOKEN.encode())
+                self._send(200, page, "text/html; charset=utf-8", PAGE_HEADERS)
+            elif path == "/api/health":  # the tray widget's switches and health: token required
+                if not token_ok(self.headers.get("X-Kumbha-Token")):
+                    return self._refuse(403, "health without a valid token")
+                self._send(200, json.dumps(controls.status()).encode(), "application/json", {"Cache-Control": "no-store"})
             elif path == "/health":  # lets a card with an old token see the app is back, then reload
                 self._send(204)
             elif path.startswith("/vendor/") and path.endswith(tuple(VENDOR_TYPES)):  # Three.js and the face models
@@ -624,6 +906,14 @@ def make_handler(hub: Hub, engine: Engine):
                 if not isinstance(code, str) or not code or len(code) > MAX_CODE:
                     return self._refuse(400, "password field missing or too long")
                 engine.give_password(code)
+            elif path == "/api/settings":
+                changes = {k: v for k, v in body.items() if k in Controls.KEYS and isinstance(v, bool)}
+                if not changes or len(changes) != len(body):
+                    return self._refuse(400, "unknown or non-boolean setting")
+                for k, v in changes.items():
+                    controls.set(k, v)
+            elif path == "/api/quit":
+                threading.Thread(target=controls.quit, daemon=True).start()
             elif path == "/api/wake":
                 engine.hotkey()
             else:
@@ -633,27 +923,159 @@ def make_handler(hub: Hub, engine: Engine):
     return Handler
 
 
+class Controls:
+    """The tray's switches and what the widget shows: Kumbha on/off (the hotkey with it), subtitles, Ravana, and
+    start with Windows. Switches are kept in data/settings.json."""
+
+    KEYS = ("kumbha", "subtitles", "ravana", "english", "autostart")
+    LABEL = {"off": "Off", "starting": "Starting up", "waking": "Awake", "listening": "Listening", "thinking": "Thinking",
+             "speaking": "Speaking", "error": "Something went wrong (see the log)"}
+
+    def __init__(self, hub: Hub, engine: Engine) -> None:
+        from kumbha import shell
+        self.shell, self.hub, self.engine = shell, hub, engine
+        self.values = shell.load_settings({"kumbha": True, "subtitles": True, "ravana": not B.LOCAL_ONLY,
+                                           "english": B.chat_language() == "english"})
+        engine.chat_language = "english" if self.values["english"] else "tanglish"
+        engine.on_setting = self.set
+        self.island = self.widget = self.tray = self.server = None
+        self.hotkey_id: H.GlobalHotkey | None = None
+        engine.ravana_on = self.values["ravana"]
+        if not self.values["kumbha"]:
+            engine.on.clear()
+        hub.emit(type="settings", subtitles=self.values["subtitles"])
+        hub.listeners.append(self._on_event)
+
+    def attach(self, island=None, widget=None, tray=None) -> None:
+        self.island, self.widget, self.tray = island, widget, tray
+        if island:
+            self.hub.listeners.append(island.on_event)
+        self._show_tray()
+
+    def get(self, key: str) -> bool:
+        return self.shell.autostart_on() if key == "autostart" else bool(self.values.get(key))
+
+    def ravana_possible(self) -> bool:
+        return "chat" in self.engine.brains
+
+    def set(self, key: str, on: bool) -> None:
+        log.info("Setting %s: %s", key, "on" if on else "off")
+        if key == "autostart":
+            self.shell.set_autostart(on)
+        else:
+            if key == "ravana" and on and not self.ravana_possible():
+                return
+            self.values[key] = on
+            self.shell.save_settings(self.values)
+            if key == "kumbha":
+                self.engine.set_on(on)
+                self.apply_hotkey()
+            elif key == "ravana":
+                self.engine.set_ravana(on)
+            elif key == "subtitles":
+                self.hub.emit(type="settings", subtitles=on)
+            elif key == "english":
+                self.engine.set_chat_language("english" if on else "tanglish")
+        self._show_tray()
+        if self.tray:
+            self.tray.icon.update_menu()
+
+    def apply_hotkey(self) -> None:
+        """The hotkey works only while Kumbha is switched on."""
+        try:
+            if self.values["kumbha"] and self.hotkey_id is None:
+                key = H.GlobalHotkey(HOTKEY, self.engine.hotkey)
+                if key.start():
+                    self.hotkey_id = key
+                    log.info("Hotkey on: %s", HOTKEY)
+            elif not self.values["kumbha"] and self.hotkey_id is not None:
+                self.hotkey_id.stop()
+                self.hotkey_id = None
+                log.info("Hotkey off")
+        except Exception:
+            log.exception("Could not change the hotkey %s", HOTKEY)
+
+    def status(self) -> dict:
+        phase = self.engine.phase
+        if phase == "asleep":
+            text = f'Standby: say "Hey Kumbha" or press {pretty_key(HOTKEY)}' if VOICE_WAKE else f"Standby: press {pretty_key(HOTKEY)}"
+        else:
+            text = self.LABEL.get(phase, phase.capitalize())
+            if phase in ("listening", "thinking", "speaking") and self.engine.who == "chat":
+                text += f" ({B.chat_name()})"
+        return {"kumbha": self.values["kumbha"], "subtitles": self.values["subtitles"], "ravana": self.values["ravana"],
+                "english": self.values["english"], "ravana_possible": self.ravana_possible(), "autostart": self.get("autostart"), "hotkey": pretty_key(HOTKEY),
+                "chat_name": B.chat_name(), "status": text, "parts": self.engine.health(), "version": "Kumbha 0.2"}
+
+    def _on_event(self, ev: dict) -> None:
+        if ev.get("type") in ("state", "character"):
+            self._show_tray()
+
+    def _show_tray(self) -> None:
+        if not self.tray:
+            return
+        phase = self.engine.phase
+        if not self.values["kumbha"] or phase == "off":
+            look = "off"
+        elif phase in ("waking", "listening", "thinking", "speaking"):
+            look = "chat" if self.engine.who == "chat" else "kumbha"
+        else:
+            look = "on"
+        self.tray.show_look(look, f"Kumbha: {self.status_text_short()}")
+
+    def status_text_short(self) -> str:
+        return "off" if not self.values["kumbha"] else self.LABEL.get(self.engine.phase, "standby").lower() \
+            if self.engine.phase != "asleep" else f"standby ({pretty_key(HOTKEY)})"
+
+    def quit(self) -> None:
+        log.info("Quit")
+        if self.tray:
+            self.tray.stop()
+        try:
+            import webview
+            for w in list(webview.windows):
+                w.destroy()
+        except Exception:
+            log.exception("Closing the windows failed")
+        if self.server and not self.island:
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+
+def pretty_key(combo: str) -> str:
+    return "+".join(k.capitalize() if len(k) > 1 else k.upper() for k in combo.split("+"))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--no-window", action="store_true")
+    ap.add_argument("--no-window", action="store_true", help="only the server: no tray, no island, no card")
+    ap.add_argument("--card", action="store_true", help="the old full-screen card instead of the tray and island")
     a = ap.parse_args()
+    for name in ("stdout", "stderr"):  # pythonw has no console: libraries that print must not crash
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w"))
     setup_logging()
     url = f"http://{HOST}:{PORT}"
+    island = not a.card and not a.no_window and UI_MODE != "card" and os.name == "nt"
     if already_running():
-        log.warning("Kumbha is already running at %s; opening its window (close the old one first to restart)", url)
-        if not a.no_window:
+        log.warning("Kumbha is already running at %s", url)
+        if not a.no_window and not island:
             open_window(url, full=FULLSCREEN)
         return
 
+    raise_priority()
     hub = Hub()
     engine = Engine(hub)
-    server = Server((HOST, PORT), make_handler(hub, engine))
-    threading.Thread(target=engine.run, daemon=True).start()
-    try:
-        keyboard.add_hotkey(HOTKEY, engine.hotkey)
-        log.info("Hotkey: %s", HOTKEY)
-    except Exception:
-        log.exception("Could not register hotkey %s; use the card's button instead", HOTKEY)
+    controls = Controls(hub, engine)
+    server = controls.server = Server((HOST, PORT), make_handler(hub, engine, controls))
+    threading.Thread(target=engine.run, name="engine", daemon=True).start()
+    controls.apply_hotkey()
+    if island:  # the tray icon, the island under the notch and the widget; the window loop runs here until Quit
+        threading.Thread(target=server.serve_forever, name="server", daemon=True).start()
+        log.info("Kumbha is in the tray (server %s)", url)
+        from kumbha import shell
+        shell.start(url, controls)
+        log.info("Bye")
+        return
     log.info("Kumbha UI at %s  (Ctrl+C to quit)", url)
     if not a.no_window:
         open_window(url, full=FULLSCREEN)

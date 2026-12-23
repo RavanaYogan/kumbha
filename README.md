@@ -5,7 +5,7 @@ It is named after Kumbhakarna, Ravana's giant brother from the Ramayana, who sle
 Say "Hey Kumbha" or "Wake up, Kumbhakarna" (or press a hotkey) and give a command: Kumbha carries it out and confirms out loud. It works your PC (apps, volume,
 windows, timers, phone calls and more), remembers what you ask it to, and shows itself as a hologram on a
 full-screen card. Kumbha is the commander. A second character, **Ravana**, is a calm, human-like chat assistant
-with a man's voice: switch to him for questions, doubts and conversation, and back to Kumbha for commands.
+with a man's voice: switch to him for questions, doubts and conversation. He can carry out commands too.
 
 Kumbha runs fully offline on a local model (Qwen3 4B through Ollama); without it he uses Google's Gemini on its free tier.
 Ravana talks through Gemini with his own free key. Speech recognition, voices and memory always run on your own PC.
@@ -22,22 +22,26 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ **Wake word.** In standby, "Hey Kumbha" or "Wake up, Kumbhakarna" wakes him with a spoken greeting ("Welcome back, Master.
   Good evening. Ready when you are."). "Hey Kumbha, open Notepad" wakes him and does it in one go. What the mic hears in
   standby is checked for the wake phrase only, never kept or logged.
-- ✅ **Hotkey wake-up.** `Ctrl+Alt+K` wakes him too.
+- ✅ **Hotkey on and off.** `Ctrl+Alt+K` wakes him too, and the same key ends the conversation: pressed while he's
+  listening, thinking or talking, he stops, says "Thank you. Bye, Master." and goes back to standby.
 - ✅ **Voice commands.** Speech recognition on your GPU (faster-whisper); replies are spoken sentence by sentence as they stream in.
 - ✅ **Command assistant.** A local model (Qwen3 4B Instruct through Ollama, offline) or Gemini decides what to do and calls
   the right actions. Kumbha answers quick questions (time, date, sums, a one-line fact, your saved notes) in one
   sentence and hands open conversation to Ravana. On Gemini the card shows what it's thinking ("Thought for 3 s").
+- ✅ **Gemini for hard questions.** A long "why" or an "explain ..." question goes to Gemini, which explains better
+  than a small local model (first words in under 2 seconds). Commands, quick questions and lookups stay local, and if
+  Gemini is out of quota or offline the local model answers instead. `GEMINI_HARD=off` keeps everything local.
 - ✅ **Never stuck on quota.** Gemini's free tier limits each model separately (about 20 requests a day for 2.5 Flash),
   so each character has a chain of models and moves to the next when one runs out or is overloaded.
 
 **Two characters**
 - ✅ **Kumbhakarna, "Kumbha" for short (commander):** the red hologram face; works the PC.
 - ✅ **Ravana (chat):** brief, calm, human-like replies in a man's voice; clears up doubts, explains things and remembers
-  what you tell him in his own memory. He doesn't touch the PC. He shows as the blue hologram face with a white crown and small white earrings.
+  what you tell him in his own memory. He can work the PC too, when you ask him. He shows as the blue hologram face with a white crown and small white earrings.
 - ✅ **Switching** by voice or typing: "switch to Ravana", "to Ravana", "Ravana", "conversation mode", "chat mode" → Ravana;
   "hey Kumbha", "wake up, Kumbhakarna", "switch back" → Kumbha; "switch" swaps. "Hey Kumbha, open Notepad" switches and does it in one go.
 - ✅ **Follow-ups.** After an answer Kumbha keeps listening for a few seconds, so you can give the next command.
-- ✅ **Interrupting.** Talk over Kumbha (or press the hotkey or X) and it stops at once and listens again. The words
+- ✅ **Interrupting.** Talk over Kumbha (or press X) and it stops at once and listens again. The words
   you said while cutting in become the start of your next command, so nothing is lost.
 - ✅ **Back to standby.** It sleeps again on silence or when you say "that's all", "go to sleep", "thanks Kumbha" or "goodbye".
 - ✅ **Typing works too.** Type in the card instead of talking.
@@ -54,8 +58,11 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ Screenshot, lock the PC, and battery, CPU, memory and disk status.
 - ✅ Timers and reminders that Kumbha says out loud when they're due.
 - ✅ **Phone calls** through your mobile with Windows Phone Link ("call Amma"), and saving contacts by voice.
-- ✅ Several steps in one request ("open Spotify and set the volume to 30").
+- ✅ Several steps in one request ("open Spotify and set the volume to 30"). The local model writes one action per
+  line and each runs as soon as its line is written (the first action starts ~0.2 s in instead of ~0.5 s).
 - ✅ **Password lock.** Shutdown, restart and sign-out need a password, typed in the card only (never spoken).
+- ✅ **Asks before risky actions.** Before a phone call or closing a window Kumbha asks ("Call Amma now?") and only
+  acts on a clear yes, spoken or typed, in English, Tamil or Tanglish ("aama", "seri", "venaam").
 
 **Security**
 - ✅ The card's web server listens on `127.0.0.1` only (never the network) and is threaded, so the live event
@@ -65,11 +72,40 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ The page can't be embedded by other sites, and it only loads its own files.
 
 **Voice**
-- ✅ **Local voice.** Kokoro voices (several American, British and Indian-accented options; a woman's voice is the current setting).
+- ✅ **Indian voices.** Kumbha speaks with Microsoft's Tamil neural voice Pallavi, Ravana with the Tamil voice Valluvar
+  (the voices behind Edge's Read Aloud, through edge-tts: online, free, no key). Names go to them in Tamil script,
+  so Kumbhakarna and Ravana are said right (the Indian English voices cut and stressed them wrong). The reply text goes to Microsoft's voice service; set `KUMBHA_VOICE=stock` to keep everything offline.
+- ✅ **Offline voice.** Kokoro on the CPU, used when the online voice can't be reached. It says Indian names and
+  Tanglish words with Tamil sounds (Ravana is RAA-va-na, not ra-VAA-na).
+- ✅ **Ravana talks Tanglish or English.** Say "talk in English" or "Tanglish-la pesu", or use the English switch in the tray;
+  the choice is remembered.
+- ✅ **Ravana works the computer too.** He has the same actions as Kumbha, except looking at the screen, with the
+  same password and "are you sure" checks.
+- ✅ **Ignores the PC's own sound.** A video, a call or a voice sample saying "Kumbhakarna is awake" no longer wakes
+  him or gets answered: when the speakers were playing, what they played (recorded from the sound card's "Stereo
+  Mix" input) is transcribed too, and words that match are ignored. You talking over a video still counts.
+  English only: Tamil played by the PC isn't caught yet.
+- ✅ **Kumbha hears Tamil.** A second, multilingual Whisper checks each turn's language and writes Tamil speech in
+  Tamil script; the local model understands it ("Spotify open பண்ணு" opens Spotify).
+- ✅ **Kumbha answers Tamil in Tanglish.** He still acts locally; his short reply is rewritten in Tanglish by Gemini
+  and spoken by the Tamil voice Pallavi. English requests stay English (`KUMBHA_TANGLISH=off` for English only).
 - ✅ **Voice effect.** An optional deep, metallic effect.
 - ✅ **Voice cloning pipeline.** Record your own clips, prepare long recordings and fine-tune GPT-SoVITS to speak in your voice (optional, see below).
 
-**The card (interface)**
+**In the tray (the default)**
+- ✅ **Tray icon.** A Face ID glyph: white when Kumbha is on, red while he's awake (blue for Ravana), grey when off.
+  Left click opens the widget; right click has the same switches, plus **Start with Windows** and **Quit**.
+- ✅ **Widget.** Kumbha on or off (on means the hotkey and the wake word work), subtitles on or off, model health
+  (brain, Gemini quota, ears, voice speed, microphone) and the Ravana switch.
+- ✅ **The island.** While Kumbha is awake, a small black card with only his live face in the middle sits at the top middle of the
+  screen; a ring round the face glows with your voice, with his, and while he thinks. It grows out of the top and folds back in when
+  he sleeps. With subtitles on, it turns into a Dynamic-Island capsule while he talks: a small face on the left and his
+  words typed in beside it, one by one (three lines, then they scroll); with subtitles off it stays a card. Click the island to type: it becomes a capsule with the
+  text box inside. Sizes follow the screen, and the rounded edges are smooth (the window is see-through around them).
+  The island never takes the keyboard focus by itself, so "minimise this" still means the window you were in.
+- ✅ **Start with Windows.** A Startup shortcut that runs Kumbha with `pythonw` (no console window).
+
+**The full-screen card (`uv run kumbha --card`)**
 - ✅ **Full-screen display.** A black-and-red sci-fi screen in its own window: clock, status, conversation in large text, mic and message box.
 - ✅ **Hologram, offline.** An orange orb made of square plates and particles (a few loose plates drift out and back),
   with Saturn-like rings and extra spinning rings of chain links, twinkling stars and streams of 0s and 1s.
@@ -98,8 +134,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 
 - **Ravana's own 3D face**, once his character model is ready (until then he wears a crown and earrings on Kumbha's face, in blue).
 - Optional voice check (only answer the owner's voice), so the wake word only answers you.
-- Tamil and Tanglish replies, and the finished cloned voice.
-- Start with Windows (tray icon).
+- Tanglish from the local model itself (it needs fine-tuning on Tanglish replies), and the finished cloned voice.
 - More actions, such as files and terminal commands. Anything that deletes or removes will sit behind the same password lock.
 
 ---
@@ -143,23 +178,25 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
    uv run kumbha
    ```
    The first start downloads the speech recognizer and the memory model, so it takes a little longer.
-   When the card says **Standby**, say "Hey Kumbha" (or press the hotkey) and talk.
+   Kumbha goes to the tray (the Face ID icon). Once the widget's status says **Standby**, say "Hey Kumbha" (or press
+   the hotkey) and talk. To start him without a console window, use `.venv\Scripts\pythonw.exe -m kumbha.app`, or
+   turn on **Start with Windows** in the tray menu.
 
-`uv run kumbha --no-window` starts it without opening the card (open http://127.0.0.1:8765 yourself).
+`uv run kumbha --card` opens the old full-screen card instead; `uv run kumbha --no-window` runs only the server.
 
 ## Using Kumbha
 
 | To... | Do this |
 |---|---|
-| Wake it | Say "Hey Kumbha" or "Wake up, Kumbhakarna", press `Ctrl+Alt+K`, or the mic button on the card |
+| Turn Kumbha on or off | The switch in the tray widget (off: the hotkey and the wake word do nothing) |
+| Wake it | Say "Hey Kumbha" or "Wake up, Kumbhakarna", or press `Ctrl+Alt+K` |
 | Talk | Just speak after the greeting; pause when you're done |
-| Type instead | Type in the box at the bottom and press Enter |
-| Interrupt | Talk over it, or press the hotkey or X |
-| End the conversation | Say "that's all" or "thanks Kumbha", stay quiet a few seconds, or press the hotkey while it listens |
+| Type instead | Click the island and type, then press Enter (Esc goes back) |
+| Interrupt | Talk over it, or press X |
+| End the conversation | Press the hotkey again (any time he's awake), say "that's all" or "thanks Kumbha", or stay quiet a few seconds |
 | Talk with Ravana | Say or type "switch to Ravana", "to Ravana", "conversation mode", "chat mode" or "switch" |
 | Back to Kumbha | Say or type "hey Kumbha", "wake up, Kumbhakarna" or "switch back" |
-| Zoom the hologram | Mouse wheel over the face |
-| Leave full screen | `F11` |
+| Use the old full-screen card | `uv run kumbha --card` (mouse wheel zooms, `F11` leaves full screen) |
 
 ### Things you can ask
 
@@ -167,6 +204,7 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - "Turn the volume down" · "Set brightness to 40" · "Pause the music" · "Next song"
 - "Minimize this" · "Switch to Chrome" · "Close WhatsApp" · "Show the desktop"
 - "Take a screenshot" (saved in Pictures > Screenshots) · "Lock the PC"
+- "What's on my screen?" · "What does this error say?" · "Read me this message" (see Privacy: the picture goes to Gemini)
 - "How's my battery?" · "Remind me in 20 minutes to drink water" · "Cancel my timers"
 - "Shut down the PC" · "Restart" · "Cancel the shutdown"
 - "Remember that my exam is on the 3rd of December" · "When is my exam?"
@@ -196,12 +234,31 @@ Shutdown, restart and sign-out are locked behind `KUMBHA_PASSWORD`.
 
 Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't remove anything from your PC.
 
+### Asking first
+
+Actions that reach other people or can lose work are checked by `decide.py` before they run:
+
+| Action | What Kumbha does |
+|---|---|
+| Shutdown, restart, sign-out | The typed password (above) |
+| Phone call, closing a window | Asks out loud ("Call Amma now?", "Close Notepad?") and waits 8 seconds for a yes |
+| Any future action it doesn't know | Asks if its name or arguments hold a risky word (delete, send, pay...) |
+| Everything else | Just does it |
+
+- Only a clear yes counts. A no word anywhere wins ("yes... no, wait" is a no).
+- An unclear answer is asked once more; then, like silence or the hotkey, it means no.
+- He doesn't ask about a contact or a window that isn't there; he says so instead.
+
 ## Settings (`.env`)
 
 | Setting | Default | What it does |
 |---|---|---|
 | `GEMINI_API_KEY` | (required) | Your free Gemini key |
-| `LOCAL_ONLY` | `0` | `1` = the local model does everything (commands, questions, doubts, live lookups, conversation); Gemini is never called and Ravana is off |
+| `LOCAL_ONLY` | `0` | `1` = the local model does everything (commands, questions, doubts, live lookups, conversation) and Ravana is off; only hard questions go to Gemini (see `GEMINI_HARD`) |
+| `GEMINI_HARD` | `on` | A long "why" or an "explain ..." question goes to Gemini when a key is set; the local model answers if Gemini can't. `off` = always local |
+| `HARD_MIN_WORDS` | `6` | How long a "why" / "how does" question must be to count as hard ("explain ..." needs 3 words) |
+| `HARD_GEMINI_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite` | Gemini models for hard questions, tried in turn |
+| `HARD_THINKING` | `512` | Gemini's thinking budget for a hard question, in tokens (`-1` = Gemini decides, slower) |
 | `HOME_CITY` | (empty) | City for "what's the weather" when no place is said |
 | `NEWS_REGION` | `IN` | Country for news headlines and for picking the right town in weather lookups |
 | `HEARD_KEEP` | `40` | Recent things you said kept in `data/heard` (wav + text, on this PC only) for testing recognition; `0` = keep none |
@@ -210,20 +267,34 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 | `GEMINI_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite` | Kumbha's Gemini models, tried in turn |
 | `CHAT_GEMINI_API_KEY` | (empty) | Only used if `GEMINI_API_KEY` isn't set; Ravana uses `GEMINI_API_KEY` |
 | `CHAT_NAME` | `Ravana` | The chat character's name (also what you say to switch to him) |
-| `CHAT_VOICE` | `am_michael` | Ravana's voice (men: `am_adam`, `am_eric`, `bm_george`, `hm_omega`...) |
+| `CHAT_EDGE_VOICE` | `ta-IN-ValluvarNeural` | Ravana's online voice (native Tamil; reads his Tamil words from Tamil script) |
+| `CHAT_VOICE` | `am_michael` | Ravana's offline (Kokoro) voice (men: `am_michael`, `bm_george`, `hm_omega`...) |
+| `CHAT_LANGUAGE` | `tanglish` | Ravana's language until you pick one by voice or in the tray: `tanglish` (Tamil and English mixed, shown in English letters) or `english` |
 | `CHAT_GEMINI_MODELS` | `gemini-3.1-flash-lite,...` | Ravana's Gemini models, tried in turn |
+| `GEMINI_WAIT_S` | `12` | Gemini silent for this many seconds: the next model in the list answers instead |
 | `USER_NAME` | (empty) | Your name (Ravana uses it) |
 | `KUMBHA_TITLE` | `Master` | How Kumbha addresses you ("Welcome back, Master.") |
 | `KUMBHA_PASSWORD` | (empty, actions blocked) | Password for shutdown, restart and sign-out (typed only) |
+| `KUMBHA_PLANNER` | `lines` | How the local model writes PC commands: `lines` (one action per line, run as written) or `tools` (JSON tool calls) |
+| `PC_SOUND_CHECK` | `on` | Ignore speech that came out of the PC's speakers (needs a loopback input such as Stereo Mix) |
+| `PC_SOUND_DEVICE` | `stereo mix,what u hear,loopback` | Names of the loopback input to look for |
+| `TAMIL_EAR` | `on` | Hear Tamil speech (multilingual Whisper, ~1 GB on the GPU, ~0.2 s a turn); `off` = English only |
+| `TAMIL_WHISPER` | `large-v3-turbo` | The Tamil ear's Whisper model |
+| `KUMBHA_TANGLISH` | `on` | Answer Tamil requests in Tanglish (rewritten by Gemini); `off` = always English |
+| `KUMBHA_TAMIL_VOICE` | `ta-IN-PallaviNeural` | The voice for Kumbha's Tanglish replies |
 | `KUMBHA_BROWSER` | `brave` | Browser for "open the browser", websites and searches (brave, chrome, firefox, edge) |
 | `VOICE_WAKE` | `on` | Listen for "Hey Kumbha" / "Wake up, Kumbhakarna" in standby (`off` = hotkey only) |
-| `KUMBHA_HOTKEY` | `ctrl+alt+k` | The wake-up hotkey |
+| `KUMBHA_HOTKEY` | `ctrl+alt+k` | The wake-up hotkey (registered with Windows, so it works over admin windows too) |
+| `KUMBHA_UI` | `island` | `island` = tray, widget and the island at the top of the screen; `card` = the old full-screen card |
+| `ISLAND_TOP` | `10` | How far below the top of the screen the island sits (logical pixels) |
 | `FOLLOW_UP_S` | `20` | Seconds Kumbha waits for a follow-up before going back to standby |
 | `CHAT_IDLE_S` | `180` | Ravana's conversation mode: seconds of silence before he goes back to standby |
 | `BARGE_IN` | `on` | Talking over Kumbha interrupts it (`off` to disable) |
 | `WHISPER_MODEL` | `medium.en` | Speech recognizer (`small.en` is faster but mishears more on an Indian accent) |
-| `KUMBHA_VOICE` | `stock` | `stock` (Kokoro) or `clone` (your trained voice) |
-| `KOKORO_VOICE` | `am_onyx` | Voice name, e.g. `af_heart`, `af_bella`, `am_michael`, `bm_george`, `hm_omega` (Indian accent) |
+| `KUMBHA_VOICE` | `edge` | `edge` (Microsoft's Indian neural voices, online), `bulbul` (Sarvam AI, online, needs a key, see below), `parler` (Indic Parler-TTS on the GPU, see below), `stock` (Kokoro, offline) or `clone` (your trained voice) |
+| `EDGE_VOICE` | `ta-IN-PallaviNeural` | Kumbha's online voice. The Tamil voice says Kumbhakarna and Ravana right (from Tamil script); the English ones (`en-IN-NeerjaNeural`, `en-IN-PrabhatNeural`) don't |
+| `KOKORO_VOICE` | `am_onyx` | Offline voice: `af_heart`, `am_michael`, `bm_george`, `hf_alpha`, `hm_omega`... |
+| `KUMBHA_ACCENT` | `names` | Offline voice: `names` = Indian names and Tanglish words with Tamil sounds; `indian` = English too (rough); `off` |
 | `VOICE_SPEED` | `1.0` | Speaking speed |
 | `VOICE_FX` | `ultron` | `ultron` = deep metallic effect, `off` = plain voice |
 | `CARD` | `fullscreen` | `fullscreen` desk display, or `window` for a small card |
@@ -231,7 +302,7 @@ Kumbha has **no** delete, remove, uninstall or terminal actions yet, so it can't
 ## How it works
 
 ```
- wake ────► greeting ──► listen (Whisper, GPU) ──► Gemini (+ memory, + actions) ──► speak (Kokoro)
+ wake ────► greeting ──► listen (Whisper, GPU) ──► Gemini (+ memory, + actions) ──► speak (Indian voice)
     ▲                         ▲                                                        │
     │                         └───────────── follow-up, or interrupt ◄─────────────────┘
     └──────────────────── standby  ◄── silence / "that's all"
@@ -262,8 +333,29 @@ Delete the file to start fresh.
 - **With Ollama, Kumbha's commands never leave your PC.** Ravana's conversations always go to Gemini.
 - **Sent to Google Gemini:** your words (typed, or transcribed on your PC), the recent conversation and the related memories.
   On the free tier, Google may use this data to improve its products, so don't share anything you wouldn't want stored.
+- **Looking at the screen:** only Kumbha can, never Ravana, and only when you ask about it: a screenshot goes to Gemini with your question; nothing is
+  saved. Kumbha won't read out passwords or codes it sees. `KUMBHA_SCREEN=off` in `.env` turns it off.
 - **Stays on your PC:** your audio, the voice, the memory database, the logs, the password and your contacts' numbers.
 - **The card's server** is reachable only from this PC, and only the card itself (with this run's token) can send it commands.
+
+## Optional: Sarvam Bulbul voices
+
+[Sarvam AI's Bulbul](https://www.sarvam.ai/text-to-speech) voices speak Tamil, Tanglish and English like Indian speakers, about a second a sentence, with nothing on your GPU. It is paid per character (new accounts get free credit).
+
+1. Make a key at [dashboard.sarvam.ai](https://dashboard.sarvam.ai) and put it in `.env` as `SARVAM_API_KEY`.
+2. Set `KUMBHA_VOICE=bulbul`. `BULBUL_VOICE` is Kumbha's voice (default `kavitha`), `CHAT_BULBUL_VOICE` Ravana's (default `gokul_ta_narration`). Voices named `*_ta_*` (`gokul_ta_narration`, `vijay_ta_narration`, `aravind_ta_ads`) use `bulbul:v4-flash`; the others (`kavitha`, `priya`, `roopa`, `shruti`, `gokul`, `vijay`, `mani` ...) use `bulbul:v3`.
+
+The reply text goes to Sarvam. If it fails (no internet, no credit), the Microsoft voices speak for a minute before Bulbul is tried again.
+
+## Optional: local Indic voices (Indic Parler-TTS)
+
+[AI4Bharat's Indic Parler-TTS](https://huggingface.co/ai4bharat/indic-parler-tts) (Apache-2.0) speaks Tamil, Tanglish and English in one natural voice, on your own GPU: Kumbha is "Jaya", Ravana a warm male voice.
+
+1. **Get access:** accept the model's terms on Hugging Face (it is gated) and log in: `hf auth login`.
+2. **Set up its own Python** in `engines/parler/.venv`: torch with CUDA 12.8, `transformers==4.46.1`, `protobuf>=5.29` and `parler-tts` from its GitHub repo.
+3. **Use it.** Set `KUMBHA_VOICE=parler`. Kumbha starts `src/kumbha/parler_server.py` (port 9881) and speaks with the Microsoft voices for the first minute while it warms up, or whenever it fails.
+
+It makes speech about 1.25x faster than it plays, one sentence at a time, so the first words of a reply come a few seconds later than with the Microsoft voices. It needs about 3.3 GB of VRAM besides the brain and the ears: on an 8 GB card the overflow goes to system RAM and the brain becomes about ten times slower, so use it with a bigger GPU or a smaller brain.
 
 ## Optional: your own cloned voice
 
@@ -360,7 +452,13 @@ src/kumbha/
   assistant.py      listening, interrupting, speaking, lip-sync mouth shapes, streaming replies
   brains.py         persona, Gemini, memory (SQLite + RAG), computer-action rounds
   tools.py          the computer actions and the password lock
-  voices.py         Kokoro voices, the voice effect, the cloned voice
+  decide.py         which actions ask first, and reading a spoken yes or no
+  playback.py       telling the PC's own sound (videos, calls, Kumbha) from you
+  hotkey.py         the system-wide hotkey (Windows RegisterHotKey)
+  tamil.py          Tamil script to Tanglish, for what's shown on screen
+  voices.py         Microsoft's Indian voices, Sarvam's Bulbul voices, the Parler voices, Kokoro voices, the voice effect, the cloned voice
+  parler_server.py  the Indic Parler-TTS server (runs with engines/parler/.venv)
+  accent.py         Indian names and Tanglish said with Tamil sounds (offline voice)
   ui/index.html     the card: HUD, chat, hologram (Three.js)
   ui/vendor/        Three.js, its add-ons, the face models (face.glb, face.obj)
   record_voice.py, prep_recordings.py, voice_server.py, mic_check.py   voice cloning tools
@@ -377,6 +475,7 @@ Built on free and open-source projects:
 
 - [Gemini API](https://ai.google.dev/) (Google, free tier)
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT)
+- [edge-tts](https://github.com/rany2/edge-tts) (LGPL-3.0) for Microsoft's neural voices
 - [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0) via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) (MIT)
 - [GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS) (MIT)
 - [FastEmbed](https://github.com/qdrant/fastembed) (Apache-2.0) with [bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) (MIT)

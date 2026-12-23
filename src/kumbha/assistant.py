@@ -2,7 +2,7 @@
 
 Run:  uv run python -m kumbha.assistant          (talk)
       uv run python -m kumbha.assistant --text   (type instead of talking)
-Needs GEMINI_API_KEY in itzmay/.env (see kumbha/brains.py). The voice is picked by KUMBHA_VOICE (see kumbha/voices.py).
+Needs GEMINI_API_KEY in the .env file in the Kumbha folder (see kumbha/brains.py). The voice is picked by KUMBHA_VOICE (see kumbha/voices.py).
 """
 
 import argparse
@@ -25,11 +25,13 @@ import soundfile as sf
 from faster_whisper import WhisperModel
 
 from kumbha import ROOT
+from kumbha import decide
 from kumbha.brains import LOCAL_ONLY, REMEMBER, Brain, Memory, chat_name, kumbha_brain, thought_title
 from kumbha.log import setup_logging
 from kumbha.record_voice import db
 from kumbha.tools import Tools, password_ok
-from kumbha.voices import CloneVoice, StockVoice, make_voice
+from kumbha.tamil import to_tanglish
+from kumbha.voices import CloneVoice, EdgeVoice, StockVoice, make_voice
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +50,15 @@ SPEECH_CEILING_DB = -24  # ...and never needs to get louder than this, however n
 NOISE_WINDOW_S = 3  # the room's noise is measured over the last few seconds of not talking
 NOISE_PERCENTILE = 30  # the quiet part of those seconds: clicks, voices and bangs don't count as the room
 ECHO_WINDOW_S = 6.0  # for this long after Kumbha spoke, a transcript that matches his words is his own echo
+BYE_NO_SPEECH, BYE_LOGPROB = 0.1, -0.4  # "bye" this clear was said, not invented from noise
 NO_SPEECH = 0.6  # Whisper's no-speech probability above which a turn is noise, not words
+# The Tamil ear: medium.en only knows English (Tamil comes out as "Volume Konjam Kami Pannu"), so during a
+# conversation a multilingual Whisper checks each turn's language and writes Tamil speech in Tamil script.
+# Tested 19 Dec 2026 on 16 Tamil clips and 40 of the owner's English ones: at 0.7, 11 Tamil found, no English taken
+# for Tamil (English went up to 0.64). Short ones ("நீ யாரு?") get missed and stay English. ~0.2 s a turn, ~1 GB on the GPU.
+TAMIL_EAR = os.getenv("TAMIL_EAR", "on").strip().lower() not in ("0", "off", "no", "false")
+TAMIL_WHISPER = os.getenv("TAMIL_WHISPER", "large-v3-turbo").strip() or "large-v3-turbo"
+TAMIL_SURE = 0.7  # how sure the language check must be that it's Tamil
 HALLUCINATIONS = {"you", "thank you", "thanks", "thank you for watching", "thanks for watching", "bye", "okay", "so",
                   "subtitles by the amara org community", "please subscribe", "the end", "hmm", "mm", "uh", "um"}
 WORDS = re.compile(r"[^a-z0-9' ]+")
@@ -57,7 +67,7 @@ WORDS = re.compile(r"[^a-z0-9' ]+")
 KUMBHA_NAME = r"[kcg](?:u|oo|o)mb(?:ha?|aa?|ah|er)"  # never a bare "comb"
 KUMBHA_HEARD = rf"(?:[kcg](?:u|oo|o)mbh?a?[\s-]?k[ae]ra?n(?:a|ah|an)?|{KUMBHA_NAME})"
 # the wake phrase, only at the very start of a turn: "Hey Kumbha", "Wake up, Kumbhakarna", "Kumbhakarna, wake up"
-WAKE_PREFIX = re.compile(rf"^\s*(?:(?:hey|hi|hello|ok|okay|yo|hay|hai|a)[\s,]+|wake(?:[\s-]*up)?[\s,]+)?"
+WAKE_PREFIX = re.compile(rf"^\s*(?:(?:hey|he|hi|hello|ok|okay|yo|hay|hai|a)[\s,]+|wake(?:[\s-]*up)?[\s,]+)?"
                          rf"{KUMBHA_HEARD}\b(?:[\s,]+wake(?:[\s-]*up)?\b)?[\s,.!?-]*", re.I)
 NAME_VARIANTS = {"ravana": ["revana", "revane", "ravane", "ravanah", "ravanay", "rabana", "revvano", "revano", "ravano",
                             "ravanna", "raavana", "rawana", "ravan", "ravena", "ravenna"]}
@@ -65,9 +75,10 @@ MOUTH_DT = 0.04  # lip-sync frame length (s)
 ROUND_FROM, WIDE_FROM = 0.8, 0.06  # spectrum shares where "oo" rounding and "ee" widening start
 SLEEP_WORDS = re.compile(r"\b(go (?:back )?to sleep|that'?s all|that is all|thanks,? kumbh\w*|thank you,? kumbh\w*|goodbye|good bye|"
                          r"never mind)\b", re.I)
-GREETINGS = ["Welcome back, {title}. Good {part}. Ready when you are.", "Good {part}, {title}. Ready when you are.",
-             "Yes, {title}? Ready for your command.", "At your service, {title}. What do you need?",
-             "I'm awake, {title}. What do you need?"]
+# "bye" as the whole turn ("Okay, bye", "Bye bye Ravana"), not inside a sentence ("she said bye")
+BYE = re.compile(rf"^\W*(?:(?:ok|okay|alright|right|thanks|thank you)\W+)*(?:good\W*)?bye(?:\W+(?:bye|now|da|good night|"
+                 rf"see you(?: later)?|{KUMBHA_HEARD}|r[ae]+v[ae]nn?a\w*))*\W*$", re.I)
+GREETINGS = ["Yes, {title}."]
 GOODBYES = ["Standing by, {title}.", "Okay, {title}. Call me when you need me.", "Going on standby, {title}."]
 
 
@@ -82,8 +93,15 @@ def greeting() -> str:
     return random.choice(GREETINGS).format(part=part, title=title())
 
 
+def is_goodbye(text: str) -> bool:
+    return bool(SLEEP_WORDS.search(text) or BYE.match(text))
+
+
 def goodbye() -> str:
     return random.choice(GOODBYES).format(title=title())
+
+
+TAMIL_SWITCH = re.compile(r"மாறு|மாற்று|மாத்து|மாத்த|மாறணும்|ஸ்விட்ச்|சுவிட்ச்|கூப்பிடு|பேசணும்|பேசனும்")  # change, call, want to talk
 
 
 def parse_switch(text: str, current: str) -> tuple[str | None, str]:
@@ -91,20 +109,30 @@ def parse_switch(text: str, current: str) -> tuple[str | None, str]:
 
     "hey Kumbha" / "switch to Kumbhakarna" / "switch back" / "command mode" -> "kumbha"; "switch to the other mode" /
     "switch to Ravana" / "to Ravana" / "Ravana" / "hey Ravana" / "chat mode" / "conversation mode" -> "chat";
-    a bare "switch" swaps. (None, text) when it isn't a switch."""
+    a bare "switch" swaps. "<any word> to Kumbha" as the whole turn counts too: Whisper wrote "such to Kumbha" for
+    "switch to Kumbha". So does Tamil ("கும்பாவுக்கு மாறு"). (None, text) when it isn't a switch."""
     own = chat_name().lower()
     name = "(?:" + "|".join(re.escape(n) for n in [own, *NAME_VARIANTS.get(own, [])]) + ")"
     hey = r"(?:hey|hi|hello|ok|okay)[\s,]+"
     lead = rf"^(?:{hey}kumbha[\s,.!]*)?(?:can you\s+|please\s+)?"
+    to = r"(?:sw[iy](?:sh|ss|st)(?:er|to|\s+to)|switchto)"  # "switch to" as Whisper hears it: Swister, Swishto, Swiss to
+    ask = rf"(?:(?:{hey})?{name}[\s,.!]+)?(?:(?:can you|please|let me|i (?:want|need|wanna)(?: to)?)\s+)*"
     t = text.strip()
+    if TAMIL_SWITCH.search(t) and len(t.split()) <= 6:
+        for who, rx in (("kumbha", r"கும்ப"), ("chat", r"ரா?வ[ணன]")):
+            if re.search(rx, t):
+                return who, ""
     rules = [
         ("chat", rf"{lead}(?:switch|change|go)\s+(?:over\s+)?(?:to|the)\s+"  # Whisper sometimes writes "switch the ..."
                  rf"(?:the\s+)?(?:(?:other|second)(?:\s+(?:mode|person|one|assistant|character)\b|[\s.!?]*$)|"  # not "the other tab"
                  rf"(?:chat|conversation|talk(?:ing)?)(?:\s+(?:mode|person|one|assistant|character))?\b)"),
-        ("chat", rf"{lead}(?:(?:switch|change|go|talk)(?:\s+it)?\s+)?(?:over\s+)?(?:to|too|two|do|du)\s+{name}\b"),  # "(switch) to Ravana"
+        ("chat", rf"{lead}(?:(?:(?:switch|change|go|talk)(?:\s+it)?\s+)?(?:over\s+)?(?:to|too|two|do|du)|{to})\s+{name}\b"),  # "(switch) to Ravana"
         ("chat", rf"^(?:{hey}{name}\b|(?:let me\s+)?talk\s+to\s+{name}\b|(?:chat|conversation|talk(?:ing)?)\s+mode\b|{name}[\s.!?]*$)"),
-        ("kumbha", rf"^(?:(?:switch|change|go)(?:\s+it)?\s+(?:back\s+)?(?:to|the|too|two)\s+{KUMBHA_HEARD}\b|switch\s+back\b|"
+        ("kumbha", rf"^(?:{ask}(?:(?:switch|change|go|talk|speak)(?:\s+(?:it|me))?\s+(?:back\s+|over\s+)?(?:to|the|too|two|with)|back\s+to|to|{to})\s+"
+                   rf"{KUMBHA_HEARD}\b|switch\s+back\b|"
                    rf"command[\s-]+mo(?:de|ve)\b|{hey}kumbha\b)"),
+        ("chat", rf"^\w+\s+(?:to|too|two|tu|2)\s+{name}[\s.!?]*$"),
+        ("kumbha", rf"^\w+\s+(?:to|too|two|tu|2)\s+{KUMBHA_HEARD}[\s.!?]*$"),
         ("toggle", r"^(?:switch|swap)(?:\s+(?:modes?|characters?|over))?[\s.!]*$"),
     ]
     for who, rx in rules:
@@ -131,16 +159,73 @@ def wake_rest(text: str) -> str | None:
     return text[m.end():].strip() if m else None
 
 
+LANGUAGE_ASK = re.compile(r"\b(?:talk|speak|reply|answer|switch)\b(?:\s+\w+){0,3}?\s+(english|tanglish|tamil)\b"
+                          r"|\b(english|tanglish|tamil)[\s-]*(?:la|le|lae|il)\s+(?:pesu|pesunga|pesuda|pesu da|talk|speak)\b", re.I)
+LANGUAGE_QUESTION = re.compile(r"^\s*(how|what|why|which|when)\b", re.I)
+
+
+def parse_language(text: str) -> str | None:
+    """"talk in English" / "Tanglish-la pesu" / "இங்கிலீஷ்ல பேசு" -> "english" or "tanglish"; anything else -> None."""
+    if len(text.split()) > 9 or LANGUAGE_QUESTION.search(text):
+        return None
+    m = LANGUAGE_ASK.search(text)
+    if m:
+        return "english" if (m.group(1) or m.group(2)).lower() == "english" else "tanglish"
+    if "பேசு" in text or "பேசுங்க" in text:
+        if re.search(r"இங்கிலீஷ்|ஆங்கில", text):
+            return "english"
+        if re.search(r"தமிழ்|டாங்லிஷ்|தங்லிஷ்", text):
+            return "tanglish"
+    return None
+
+
 def plain(text: str) -> str:
     """Lower-case words only, for comparing what was heard with what was said."""
     return re.sub(r"\s+", " ", WORDS.sub(" ", text.lower())).strip()
 
 
-def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True) -> str:
+WAKE_NAME_P = 0.12  # standby: how sure Whisper must be of the name itself (a real "Kumbha" 0.15-0.8, a cough 0.0)
+WAKE_NO_SPEECH = 0.5  # standby: stricter than NO_SPEECH
+WAKE_LOGPROB = -0.8
+
+
+def hotwords(chat: bool | None = None) -> str:
+    """The names as Whisper hotwords: without them Whisper writes "Ravana" as "Rana", "Revana", "Rabana"... Names
+    only: with app names too, Whisper wrote the whole list on a noise clip."""
+    chat = not LOCAL_ONLY if chat is None else chat
+    return f"Kumbha, Kumbhakarna, {chat_name()}" if chat else "Kumbha, Kumbhakarna"
+
+
+def echoed_hotwords(text: str, hot: str) -> bool:
+    """Whisper sometimes writes its hotwords back on noise ("23 Kumbha, Kumbhakarna, Ravana 23")."""
+    names = [plain(n) for n in hot.split(",")]
+    return len(names) > 1 and " ".join(names) in plain(text)
+
+
+def wake_heard(stt: WhisperModel, audio: np.ndarray, chat: bool | None = None) -> str | None:
+    """Standby: what follows the wake phrase ("" for the phrase alone), or None. Stricter than transcribe(): with the
+    names as hotwords Whisper writes "Kumbha" for a cough or a mumble, so the name itself must be clearly heard
+    (its word probability), and the clip must sound like speech."""
+    hot = hotwords(chat)
+    segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot, word_timestamps=True)[0])
+    text = " ".join(s.text for s in segs).strip()
+    rest = wake_rest(text)
+    if rest is None or not segs:
+        return None
+    name_p = max((w.probability for s in segs for w in (s.words or []) if re.search(KUMBHA_HEARD, w.word, re.I)), default=0.0)
+    quiet, logp = max(s.no_speech_prob for s in segs), min(s.avg_logprob for s in segs)
+    if name_p < WAKE_NAME_P or quiet > WAKE_NO_SPEECH or logp < WAKE_LOGPROB or echoed_hotwords(text, hot):
+        log.info("Not a wake phrase: %r (name %.2f, no-speech %.2f, logprob %.2f)", text, name_p, quiet, logp)
+        return None
+    log.debug("Wake phrase %r (name %.2f, no-speech %.2f, logprob %.2f)", text, name_p, quiet, logp)
+    return rest
+
+
+def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bool | None = None) -> str:
     """Words in the audio, or "" when Whisper thinks it was noise (it invents phrases like "Thank you" then).
-    keep=False: not kept in data/heard (standby, when the mic hears the room and not someone talking to him)."""
-    # the names as hotwords: without them Whisper writes "Ravana" as "Revana", "Rabana"... (and it adds no names to noise)
-    hot = "Kumbha, Kumbhakarna" if LOCAL_ONLY else f"Kumbha, Kumbhakarna, {chat_name()}"  # the chat character only while on
+    keep=False: not kept in data/heard (standby, when the mic hears the room and not someone talking to him).
+    chat: the chat character can be switched to (the tray's Ravana switch), so his name is a hotword too."""
+    hot = hotwords(chat)
     segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot)[0])
     text = " ".join(s.text for s in segs).strip()
     if not segs:
@@ -149,10 +234,40 @@ def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True) -> str:
     log.debug("Heard %r (no-speech %.2f, logprob %.2f)", text, quiet, logp)
     if keep:
         save_heard(audio, text)
-    if quiet > NO_SPEECH or logp < -1.2 or plain(text) in HALLUCINATIONS:
+    said_bye = plain(text) == "bye" and quiet < BYE_NO_SPEECH and logp > BYE_LOGPROB
+    if quiet > NO_SPEECH or logp < -1.2 or (plain(text) in HALLUCINATIONS and not said_bye) or echoed_hotwords(text, hot):
         log.info("Ignored as noise: %r", text)
         return ""
     return text
+
+
+class TamilEar:
+    """A multilingual Whisper that hears Tamil (in Tamil script). Loaded in the background (load())."""
+
+    def __init__(self) -> None:
+        self.model: WhisperModel | None = None
+
+    def load(self) -> None:
+        try:
+            self.model = WhisperModel(TAMIL_WHISPER, device="cuda", compute_type="int8_float16")
+            log.info("Tamil ear ready (%s)", TAMIL_WHISPER)
+        except Exception:
+            log.exception("The Tamil ear couldn't load: English only")
+
+    def hear(self, audio: np.ndarray) -> str | None:
+        """The words in Tamil script when the turn was spoken in Tamil, else None (the English ear takes it)."""
+        if self.model is None:
+            return None
+        _, _, probs = self.model.detect_language(audio)
+        ta = dict(probs).get("ta", 0.0)
+        if ta < TAMIL_SURE:
+            return None
+        segs = list(self.model.transcribe(audio, language="ta", beam_size=5, vad_filter=True)[0])
+        if not segs or max(s.no_speech_prob for s in segs) > NO_SPEECH or min(s.avg_logprob for s in segs) < -1.2:
+            return None
+        text = " ".join(s.text for s in segs).strip()
+        log.info("Heard Tamil (%.2f): %s", ta, to_tanglish(text))
+        return text or None
 
 
 def save_heard(audio: np.ndarray, text: str) -> None:
@@ -193,6 +308,8 @@ class Listener:
         self.q: queue.Queue = queue.Queue(maxsize=int(MIC_BUFFER_S * SR / BLOCK))
         self.carry: list[np.ndarray] = []  # audio of the person talking over Kumbha
         self.stream: sd.InputStream | None = None
+        self.hold = threading.Event()  # set while a question has the mic: watch() doesn't read it
+        self.last_end = 0.0  # monotonic time the last turn returned by listen() ended (see playback.py)
 
     def _on_audio(self, data, frames, t, status) -> None:
         block = data[:, 0].copy()
@@ -293,6 +410,7 @@ class Listener:
                 buf.append(c)
                 quiet = quiet + 1 if lv < start_th else 0
                 if quiet >= stop_frames or len(buf) * BLOCK > max_s * SR:
+                    self.last_end = time.monotonic()
                     return np.concatenate(buf)
 
     def watch(self, speaker: "Speaker", stop: threading.Event, hold_s: float = 0.4) -> bool:
@@ -308,6 +426,9 @@ class Listener:
         with self.session():
             self._drain()
             while not stop.is_set():
+                if self.hold.is_set():
+                    time.sleep(0.05)
+                    continue
                 try:
                     c = self.q.get(timeout=0.1)
                 except queue.Empty:
@@ -334,6 +455,13 @@ class Listener:
 def clean_for_speech(t: str) -> str:
     t = re.sub(r"[*_#`>\[\]]", "", t)
     return re.sub(r"\s+", " ", t).strip()
+
+
+def voiced(audio: np.ndarray, sr: int) -> tuple[float, float]:
+    """When the voice starts in this audio and how long it goes on, in seconds (without the silence around it)."""
+    level = np.abs(audio if audio.ndim == 1 else audio.mean(axis=1))
+    loud = np.flatnonzero(level > 0.03 * (level.max() if len(level) else 0))
+    return (float(loud[0] / sr), float((loud[-1] - loud[0]) / sr)) if len(loud) else (0.0, len(level) / sr)
 
 
 def mouth_frames(audio: np.ndarray, sr: int, dt: float = MOUTH_DT) -> list[list[float]]:
@@ -373,20 +501,24 @@ def output_delay() -> float:
 class Speaker:
     """Turns sentences into speech on a background thread and plays them in order."""
 
-    def __init__(self, voice: StockVoice | CloneVoice, on_speaking=None, on_audio=None) -> None:
+    def __init__(self, voice: EdgeVoice | StockVoice | CloneVoice, on_speaking=None, on_audio=None, on_line=None) -> None:
         self.voice = voice
         self.q: queue.Queue = queue.Queue()
         self.on_speaking = on_speaking
         self.on_audio = on_audio  # called with (mouth frames, dt, delay) right before each sentence plays
+        self.on_line = on_line  # called with (sentence, seconds until its first word, seconds it's spoken for)
         self.delay = output_delay()
         self.gen = 0  # bumped by stop() so in-flight sentences are dropped
         self.playing = False  # True while audio is coming out of the speakers
         self.recent: deque = deque(maxlen=8)  # sentences played lately, to recognise his own echo in the mic
         self.last_played = 0.0  # when the last sentence finished playing
+        self.last_tts: float | None = None  # seconds the last sentence took to make (the tray widget shows it)
         self.online = voice.ready()
+        self.made: queue.Queue = queue.Queue(maxsize=2)  # audio made and waiting to play
         threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._player, daemon=True).start()
 
-    def use(self, voice: StockVoice | CloneVoice) -> None:
+    def use(self, voice: EdgeVoice | StockVoice | CloneVoice) -> None:
         """Speak with another voice from the next sentence on (switching characters)."""
         self.voice = voice
         self.online = voice.ready()
@@ -424,31 +556,44 @@ class Speaker:
         sd.stop()
 
     def _worker(self) -> None:
+        """Makes each sentence's audio; the player thread plays it, so the next sentence is made while one plays."""
         while True:
             text = self.q.get()
-            gen = self.gen
+            gen, out = self.gen, None
             try:
-                if self.online:
+                if self.online and gen == self.gen:
                     t0 = time.perf_counter()
                     out = self.voice.synth(text)
                     if out is not None:
-                        log.debug("TTS %.1fs for %.1fs audio: %s", time.perf_counter() - t0, len(out[0]) / out[1], text)
-                    if out is not None and gen == self.gen:
-                        if self.on_speaking:
-                            self.on_speaking()
-                        if self.on_audio:
-                            self.on_audio(mouth_frames(out[0], out[1]), MOUTH_DT, self.delay)
-                        self.recent.append(text)
-                        self.playing = True
-                        sd.play(*out)
-                        sd.wait()
+                        self.last_tts = time.perf_counter() - t0
+                        log.debug("TTS %.1fs for %.1fs audio: %s", self.last_tts, len(out[0]) / out[1], text)
             except Exception:  # keep the assistant alive if TTS hiccups
                 log.exception("Voice error while speaking: %s", text)
+            self.made.put((gen, text, out))
+
+    def _player(self) -> None:
+        while True:
+            gen, text, out = self.made.get()
+            try:
+                if self.on_line and gen == self.gen:  # a sentence without audio is still shown
+                    first, length = voiced(*out) if out is not None else (0.0, 0.07 * len(text))
+                    self.on_line(text, round(first + self.delay, 3), round(length, 3))
+                if out is not None and gen == self.gen:
+                    if self.on_speaking:
+                        self.on_speaking()
+                    if self.on_audio:
+                        self.on_audio(mouth_frames(out[0], out[1]), MOUTH_DT, self.delay)
+                    self.recent.append(text)
+                    self.playing = True
+                    sd.play(*out)
+                    sd.wait()
+            except Exception:
+                log.exception("Voice error while playing: %s", text)
             finally:
                 if self.playing:
                     self.last_played = time.monotonic()
                 self.playing = False
-                self.q.task_done()
+                self.q.task_done()  # wait() returns once every sentence said has been played or dropped
 
 
 # ---------- thinking ----------
@@ -466,7 +611,7 @@ def reply(brain: Brain, speaker: Speaker, user_text: str, on_text=None, on_thoug
 
     Set `abort` to cut the reply short (the person interrupted). Memory notes go to `on_remember`.
     With `tools` the brain can act on the PC; each result goes to on_action(name, result)."""
-    log.info("You: %s", user_text)
+    log.info("You: %s", to_tanglish(user_text))
     t0, full, shown, pending, acted = time.perf_counter(), "", "", "", False
     filler = threading.Timer(FILLER_AFTER_S, lambda: speaker.say(random.choice(FILLERS)))
     filler.start()
@@ -521,7 +666,7 @@ def reply(brain: Brain, speaker: Speaker, user_text: str, on_text=None, on_thoug
         on_text(tail)
     if not cut:
         speaker.say(pending + tail)
-    log.info("Kumbha: %s", answer.strip())
+    log.info("Kumbha: %s", to_tanglish(answer.strip()))
     log.debug("Brain finished in %.1fs", time.perf_counter() - t0)
     if full.strip():
         for fact in brain.finish(user_text, full):
@@ -559,7 +704,7 @@ def main() -> None:
     secret = os.getenv("KUMBHA_PASSWORD", "").strip()
     # the password can only be typed here (hidden); in voice mode risky actions are refused
     tools = Tools(say=speaker.say, ask_password=(lambda what: password_ok(getpass.getpass(f"{what} - password: "), secret))
-                  if a.text else None)
+                  if a.text else None, ask_yes=(lambda q: decide.yes_no(input(f"{q} ")) is True) if a.text else None)
 
     if a.text:
         while (q := input("\nYou: ").strip()).lower() not in {"exit", "quit", "bye"}:
