@@ -141,6 +141,33 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 
 ---
 
+## Install as an app (Windows)
+
+Kumbha also comes as a Windows installer, like Nyabagam: `Kumbha-Setup-<version>.exe` from the
+[releases](https://github.com/RavanaYogan/kumbha/releases). It installs for you only (no admin) into
+`%LOCALAPPDATA%\Programs\Kumbha`, adds Start menu and desktop shortcuts, and starts him with Windows (the tray menu
+turns that off). The first install downloads Python 3.11 and the packages, about 3 GB, with the uv inside the setup.
+
+**Your things stay where they are.** The app holds only the code. His settings, keys (`.env`), memory, models
+(`engines/`) and logs live in `Documents\Kumbha` (or the folder in `KUMBHA_HOME`); on a new PC the setup's
+`.env.example` is copied there on first start, to fill in. Installing, updating or uninstalling never touches it.
+
+**Updates.** A few seconds after he starts, then twice a day, he checks this repository's latest GitHub release; so
+do **Check for updates** in the tray menu and the link next to the version in the widget. A newer installer downloads
+in the background and must match the SHA-256 GitHub keeps for it. Then **Restart to update** installs it silently and
+starts him again; if you quit him instead, it installs then. Run from a git checkout, he never updates himself: use
+`git pull`.
+
+To build and ship a version:
+
+```
+uv run python packaging/build.py      # dist/Kumbha-Setup-<version>.exe (only committed files go in)
+```
+
+Raise `version` in `pyproject.toml` (then `uv lock`), build, and upload `dist/Kumbha-Setup-<version>.exe` to a new
+GitHub release tagged `v<version>`. The build stops if a key or a personal file would end up in the installer. It
+uses NSIS: the copy Nyabagam's electron-builder keeps in its cache, `makensis` on PATH, or `MAKENSIS`.
+
 ## Requirements
 
 - Windows 11
