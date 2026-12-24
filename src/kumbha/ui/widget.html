@@ -107,8 +107,9 @@
     $("version").textContent = h.version;
     const u = h.update || {}, b = $("update");  // installed copies only; a git checkout updates with git pull
     b.hidden = !u.state || u.state === "source";
-    b.textContent = { checking: "Checking…", downloading: `Downloading ${u.progress}%`, ready: `Restart to update to ${u.latest}`,
-                      installing: "Installing…", latest: "Up to date", failed: "Update check failed: retry" }[u.state] || "Check for updates";
+    b.textContent = { checking: "Checking…", downloading: `Downloading ${u.progress}%`, ready: `Update to ${u.latest}`,
+                      installing: "Installing…", latest: "Up to date", failed: "Check failed: retry" }[u.state] || "Check for updates";
+    b.title = u.state === "ready" ? "Restart Kumbha and install the update" : "";
     b.disabled = ["checking", "downloading", "installing"].includes(u.state);
     b.dataset.action = u.state === "ready" ? "install" : "check";
   }
