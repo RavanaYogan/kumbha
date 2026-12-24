@@ -6,7 +6,7 @@
 <title>Kumbha island</title>
 <style>
   /* At the top middle of the screen while Kumbha is awake. Three shapes, all black:
-     - the card: only his live face, in a circle in the middle of a small rounded square; the circle glows with your voice, his voice, or while he thinks;
+     - the card: round, only his live face in it; the ring round the face (red for Kumbha, red, green and blue lines running round it for Ravana) glows with your voice, his voice, or while he thinks;
      - subtitles on and he's talking: a Dynamic-Island capsule, small face on the left, his words typed beside it;
      - typing: a capsule with the text box (and the send button on the right).
      Sizes follow the screen: --u is one "design pixel" (the card is 104 of them). The window is transparent and as big
@@ -17,8 +17,8 @@
   * { box-sizing: border-box; margin: 0; }
   html, body { background: transparent; overflow: hidden; height: 100%;
                font: calc(14 * var(--u))/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: #f2f2f2; }
-  /* the window springs to the size the page asks for; the shape fills it: a small card with rounded corners, a pill once it's short */
-  #island { position: fixed; inset: 0; background: #000; overflow: hidden; border-radius: min(calc(28 * var(--u)), 50vmin); }
+  /* the window springs to the size the page asks for; the shape fills it: a round card, a pill once it's wider than high */
+  #island { position: fixed; inset: 0; background: #000; overflow: hidden; border-radius: 50vmin; }
   #island.capsule { border-radius: min(calc(38 * var(--u)), 50vh); }
   /* the face: a live view of the hologram (lip sync, blinks, the turn when switching to Ravana); the whole head,
      straight ahead, on black. It sits in the middle of the card; in the capsules it's a small round badge on the left. */
@@ -27,15 +27,30 @@
           transition: all .5s var(--spring); }
   #face iframe { position: absolute; left: 50%; top: 50%; width: 220px; height: 220px; border: 0; pointer-events: none;
                  transform: translate(-50%, -50%) scale(calc(114 * var(--k) / 220)); transition: transform .5s var(--spring); }
+  :root[data-who="chat"] #face iframe { transform: translate(-50%, -50%) scale(calc(105 * var(--k) / 220)); }  /* room for the crown */
   #island.capsule #face { left: calc(12 * var(--u)); top: 50%; width: calc(28 * var(--u)); height: calc(28 * var(--u));
                           transform: translateY(-50%); border-radius: 50%; box-shadow: 0 0 0 1.5px rgba(var(--rgb), .6); }
-  #island.capsule #face iframe { transform: translate(-50%, -50%) scale(calc(40 * var(--k) / 220)); }
+  :root #island.capsule #face iframe { transform: translate(-50%, -50%) scale(calc(40 * var(--k) / 220)); }
   /* the circle round the face: brighter with the voice (--lvl, 0 to 1), breathing while he thinks */
   #rim { position: absolute; left: 50%; top: 50%; width: calc(92 * var(--u)); height: calc(92 * var(--u));
          transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; transition: opacity .2s;
          box-shadow: inset 0 0 0 calc(1.5 * var(--u)) rgba(var(--rgb), calc(.35 + .65 * var(--lvl))),
                      inset 0 0 calc((4 + 14 * var(--lvl)) * var(--u)) rgba(var(--rgb), calc(.15 + .6 * var(--lvl))); }
   #island.capsule #rim { opacity: 0; }
+  /* Ravana's ring: a red, a green and a blue line of light run round it, one behind the other; in the capsules they go round the small face too */
+  :root[data-who="chat"] #rim { overflow: hidden; transition: all .5s var(--spring); --ring: calc(2.5 * var(--u));
+                                box-shadow: inset 0 0 0 calc(1.2 * var(--u)) rgba(255, 255, 255, .13); }
+  :root[data-who="chat"] #island.capsule #rim { opacity: 1; left: calc(10 * var(--u)); width: calc(32 * var(--u)); height: calc(32 * var(--u));
+                                                transform: translateY(-50%); --ring: calc(1.8 * var(--u)); }
+  :root[data-who="chat"] #island.capsule #face { box-shadow: none; }
+  #rim i { position: absolute; inset: 0; border-radius: 50%; opacity: 0; }
+  :root[data-who="chat"] #rim i { animation: run 3.2s linear infinite; }
+  @keyframes run { to { rotate: 1turn; } }
+  :root[data-who="chat"] #rim .line { opacity: 1;
+    background: conic-gradient(transparent 0deg 22deg, #ff1f1f40 62deg, #ff1f1f 104deg 113deg, #fff 116deg, transparent 118deg, transparent 120deg 142deg, #10ff4840 182deg, #10ff48 224deg 233deg, #fff 236deg, transparent 238deg, transparent 240deg 262deg, #1f62ff40 302deg, #1f62ff 344deg 353deg, #fff 356deg, transparent 358deg);
+    mask: radial-gradient(closest-side, transparent calc(100% - var(--ring) - .5px), #000 calc(100% - var(--ring) + .5px)); }
+  :root[data-who="chat"] #rim .glow { opacity: calc(.25 + .7 * var(--lvl)); mask: radial-gradient(closest-side, transparent 76%, #000 100%);
+    background: conic-gradient(transparent 10deg, #ff1f1f 88deg, transparent 120deg, transparent 130deg, #10ff48 208deg, transparent 240deg, transparent 250deg, #1f62ff 328deg, transparent 360deg); }
   #island[data-state="thinking"] #rim { animation: think 1.3s ease-in-out infinite; }
   @keyframes think { 50% { --lvl: .8; } }
   /* subtitles (a switch in the tray widget): his words in the capsule, beside the face; three lines, then they scroll */
@@ -49,7 +64,7 @@
   #sub.typing::after { content: ""; display: inline-block; width: calc(1.5 * var(--u)); height: 1em; margin-left: calc(2 * var(--u));
                        vertical-align: -.15em; border-radius: 1px; background: var(--accent); animation: blink .9s steps(2, jump-none) infinite; }
   @keyframes blink { from { opacity: 1; } to { opacity: .35; } }
-  @media (prefers-reduced-motion: reduce) { #sub span, #sub.typing::after, #rim { animation: none !important; } }
+  @media (prefers-reduced-motion: reduce) { #sub span, #sub.typing::after, #rim, #rim i { animation: none !important; } }
   /* the send button (right of the typing capsule) */
   #pen { position: absolute; right: calc(6 * var(--u)); top: calc(6 * var(--u)); width: calc(28 * var(--u));
          height: calc(28 * var(--u)); border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center;
@@ -71,7 +86,7 @@
 <body>
 <div id="island" data-state="asleep">
   <div id="face"><iframe id="holo" title="Kumbha's face" tabindex="-1"></iframe></div>
-  <div id="rim" aria-hidden="true"></div>
+  <div id="rim" aria-hidden="true"><i class="glow"></i><i class="line"></i></div>
   <div id="sub"></div>
   <form id="form" autocomplete="off"><input id="input" placeholder="Type something…" aria-label="Message"></form>
   <button id="pen" aria-label="Send">
@@ -120,6 +135,7 @@
   function show(on) {
     if (on === shown) return;
     shown = on;
+    if (on) { clearWords(); size(); }  // the last conversation's words don't come back
     $("holo").contentWindow?.postMessage({ run: on }, location.origin);  // the face only draws while shown
     if (!on && typing) { typing = false; size(); }
   }

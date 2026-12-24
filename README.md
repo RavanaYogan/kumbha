@@ -97,8 +97,8 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
   Left click opens the widget; right click has the same switches, plus **Start with Windows** and **Quit**.
 - ✅ **Widget.** Kumbha on or off (on means the hotkey and the wake word work), subtitles on or off, model health
   (brain, Gemini quota, ears, voice speed, microphone) and the Ravana switch.
-- ✅ **The island.** While Kumbha is awake, a small black card with only his live face in the middle sits at the top middle of the
-  screen; a ring round the face glows with your voice, with his, and while he thinks. It grows out of the top and folds back in when
+- ✅ **The island.** While Kumbha is awake, a small round black card with only his live face sits at the top middle of the
+  screen; a ring round the face (red for Kumbha, red, green and blue lines running round it for Ravana) glows with your voice, with his, and while he thinks. It grows out of the top and folds back in when
   he sleeps. With subtitles on, it turns into a Dynamic-Island capsule while he talks: a small face on the left and his
   words typed in beside it, one by one (three lines, then they scroll); with subtitles off it stays a card. Click the island to type: it becomes a capsule with the
   text box inside. Sizes follow the screen, and the rounded edges are smooth (the window is see-through around them).
