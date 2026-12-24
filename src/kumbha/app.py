@@ -43,6 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import psutil
 import requests
 from dotenv import load_dotenv
@@ -192,9 +193,9 @@ class Hub:
             self.clients.remove(q)
 
     def emit(self, **ev) -> None:
-        if ev["type"] in {"state", "mic", "ready", "character", "settings"}:
-            self.sticky[ev["type"]] = ev
         with self.lock:
+            if ev["type"] in {"state", "mic", "ready", "character", "settings"}:
+                self.sticky[ev["type"]] = ev
             for q in self.clients:
                 q.put(ev)
         for f in self.listeners:
@@ -217,6 +218,7 @@ class Engine:
         self.on.set()
         self.ravana_on = not B.LOCAL_ONLY  # the chat character may be switched to (the tray's Ravana switch)
         self.phase = "starting"
+        self.base = ("starting", "")  # the last state that isn't "speaking", with its detail
         self.speaker: A.Speaker | None = None
         self.tools: T.Tools | None = None
         self.ear: A.Listener | None = None
@@ -267,7 +269,23 @@ class Engine:
     def state(self, s: str, detail: str = "") -> None:
         log.debug("State: %s %s", s, detail)
         self.phase = s
+        if s != "speaking":
+            self.base = (s, detail)
         self.hub.emit(type="state", state=s, detail=detail)
+
+    def resting(self) -> bool:
+        """Not in a conversation (a reminder spoken in standby doesn't count as one)."""
+        return self.base[0] in ("asleep", "starting", "error", "off")
+
+    def announce(self, text: str) -> None:
+        """A reminder, said whenever it's due. Afterwards the state is what it was: in standby the island folds
+        away again and the hotkey still wakes him."""
+        base = self.base
+        self.speaker.say(text)
+        if base[0] in ("asleep", "off", "listening"):
+            self.speaker.wait()
+            if self.phase == "speaking" and self.base is base:
+                self.state(*base)
 
     def thought(self, title: str, text: str) -> None:
         self.state("thinking", title)
@@ -284,7 +302,7 @@ class Engine:
             self.on.set()
             return
         self.on.clear()
-        if self.phase not in ("asleep", "starting", "error", "off"):
+        if not self.resting():
             self.hotkey()  # ends the conversation with a goodbye
         self.wake.set()  # stops listening for the wake word
 
@@ -342,7 +360,7 @@ class Engine:
         log.info("Hotkey while %s", self.phase)
         if not self.on.is_set():
             return
-        if self.phase in ("asleep", "starting", "error") or self.asking:
+        if self.resting() or self.asking:
             self.wake.set()
             return
         self.ending.set()
@@ -419,8 +437,8 @@ class Engine:
             log.exception("Checking the PC's own sound failed")
         return False
 
-    def hear(self, audio, keep: bool = True) -> str:
-        """What was said: in Tamil script when the Tamil ear hears Tamil, else in English."""
+    def hear(self, audio, keep: bool = True, answer: bool = False) -> str:
+        """What was said: in Tamil script when the Tamil ear hears Tamil, else in English. answer: to a yes-or-no question."""
         if self.tamil_ear:
             try:
                 if text := self.tamil_ear.hear(audio):
@@ -430,7 +448,7 @@ class Engine:
             except Exception:
                 log.exception("The Tamil ear failed: English only from now on")
                 self.tamil_ear = None
-        return A.transcribe(self.stt, audio, keep=keep, chat=self.chat_ready())
+        return A.transcribe(self.stt, audio, keep=keep, chat=self.chat_ready(), answer=answer)
 
     def ask_yes(self, question: str) -> bool:
         """Before an action that reaches other people or loses work (a call, closing a window): ask out loud and
@@ -452,8 +470,10 @@ class Engine:
                 if self.ending.is_set() or (audio is None and typed is None):
                     log.info("No answer to '%s': not doing it", question)
                     return False
-                said = typed if typed is not None else self.hear(audio, keep=False)
-                if said and typed is None and (self.speaker.is_echo(said) or self.from_pc(audio, said)):
+                said = typed if typed is not None else self.hear(audio, keep=False, answer=True)
+                # "yes" is also in "Sorry, yes or no?": one or two words are an answer, not his echo
+                echo = len(said.split()) > 2 and self.speaker.is_echo(said)
+                if said and typed is None and (echo or self.from_pc(audio, said)):
                     said = ""
                 answer = decide.yes_no(said)
                 log.info("Asked '%s', heard %r: %s", question, said, {True: "yes", False: "no", None: "unclear"}[answer])
@@ -499,7 +519,7 @@ class Engine:
                                  on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay),
                                  on_line=lambda text, start, length: self.hub.emit(
                                      type="line", text=tamil.to_tanglish(text), start=start, length=length))
-        self.tools = T.Tools(say=self.speaker.say, notify=self.hub.emit, ask_password=self.ask_password,
+        self.tools = T.Tools(say=self.announce, notify=self.hub.emit, ask_password=self.ask_password,
                              ask_yes=self.ask_yes)
         self.state("starting", "Loading the ears")
         stt = self.stt = A.WhisperModel(WHISPER, device="cuda", compute_type="float16")
@@ -539,6 +559,8 @@ class Engine:
             self.hub.emit(type="mic", on=False)
             self.ending.clear()
             self.wake.clear()  # a second press during the goodbye mustn't wake him straight back up
+            if not self.inbox.empty():  # but something typed meanwhile is answered now, not at the next wake-up
+                self.wake.set()
 
     def _sleep(self, stt, ear: A.Listener) -> str | None:
         """Standby until the hotkey, typed text or (VOICE_WAKE) a spoken wake phrase. Returns what was said after
@@ -592,7 +614,7 @@ class Engine:
                     else:
                         log.info("Conversation over")
                     return
-                if audio is not None:
+                if audio is not None and text is None:  # typed words win over what the mic picked up meanwhile
                     self.state("thinking", "Transcribing")
                     try:
                         text = self.hear(audio)
@@ -603,12 +625,12 @@ class Engine:
                         self.speaker.say("Sorry, my ears glitched. Check the log.")
                         self.speaker.wait()
                         return
-                    if text and self.speaker.is_echo(text) and not spoken_command(text):  # the mic heard Kumbha herself
+                    if text and self.speaker.is_echo(text, ear.last_start) and not spoken_command(text):  # the mic heard Kumbha herself
                         log.info("Ignored my own voice: %r", text)
                         text = ""
                     if text and self.from_pc(audio, text):  # a video, a call or a sample playing on the PC
                         text = ""
-                    if not text:
+                    if not text or self.ending.is_set():  # nothing said, or the hotkey pressed while he worked it out
                         text = None
                         continue
             text = A.normalize_wake(text)  # "Wake up, Kumbhakarna, open YouTube" -> "hey Kumbha, open YouTube"
@@ -691,7 +713,7 @@ class Engine:
                 msg = "I've used up today's free Gemini requests. Try again later."
             elif code == 503:
                 msg = "Gemini is overloaded right now. Try again in a moment."
-            elif isinstance(e, (requests.ConnectionError, requests.Timeout)):
+            elif isinstance(e, (requests.ConnectionError, requests.Timeout, httpx.TransportError)):  # httpx: Gemini's client
                 msg = "I can't reach my brain. Check the internet, or that Ollama is running."
             else:
                 msg = "Sorry, something went wrong. It's in the log."

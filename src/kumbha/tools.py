@@ -210,8 +210,13 @@ def find_window(app: str | None) -> tuple[int, str, str] | None:
     if not app:
         return wins[0] if wins else None
     q = app.lower().strip()
+    if APP_ALIASES.get(q) == BROWSER:  # "the browser"
+        q = BROWSER
+    for w in wins:  # the program first: "close chrome" isn't the note called "chrome settings"
+        if w[2] and (q in w[2] or w[2] in q.replace(" ", "")):
+            return w
     for w in wins:
-        if q in w[1].lower() or (w[2] and (q in w[2] or w[2] in q.replace(" ", ""))):
+        if q in w[1].lower():
             return w
     close = difflib.get_close_matches(q, [w[2] for w in wins], n=1, cutoff=0.6)
     return next((w for w in wins if close and w[2] == close[0]), None)

@@ -39,7 +39,9 @@ SR = 16000
 BLOCK = 480  # 30 ms
 HEARD_DIR = ROOT / "data" / "heard"
 HEARD_KEEP = int(os.getenv("HEARD_KEEP", "40") or 0)  # recent utterances kept for testing recognition; 0 = none
-SENTENCE_END = re.compile(r"(.+?[.!?])(\s+|$)", re.S)
+SENTENCE_END = re.compile(r"[.!?]+[\"')\]]*(?=\s|$)")
+SENTENCE_MIN = 12  # characters; a shorter one ("Sure!") is said together with the next
+ABBREVIATIONS = {"dr", "mr", "mrs", "ms", "prof", "st", "vs", "rs", "e.g", "i.e", "approx"}  # their dot ends no sentence
 FILLER_AFTER_S = 2.0  # say a short "let me think" if the answer takes longer than this
 FILLERS = ["One moment.", "On it.", "Working on it.", "Just a second."]
 BARGE_IN_DB = 12  # how much louder than the playback echo the person must be to interrupt
@@ -49,6 +51,7 @@ SPEECH_FLOOR_DB = -48  # the mic must get at least this loud to count as talking
 SPEECH_CEILING_DB = -24  # ...and never needs to get louder than this, however noisy the room (else it goes deaf)
 NOISE_WINDOW_S = 3  # the room's noise is measured over the last few seconds of not talking
 NOISE_PERCENTILE = 30  # the quiet part of those seconds: clicks, voices and bangs don't count as the room
+ECHO_TAIL_S = 1.0  # a turn that starts later than this after Kumbha stopped talking isn't his echo
 ECHO_WINDOW_S = 6.0  # for this long after Kumbha spoke, a transcript that matches his words is his own echo
 BYE_NO_SPEECH, BYE_LOGPROB = 0.1, -0.4  # "bye" this clear was said, not invented from noise
 NO_SPEECH = 0.6  # Whisper's no-speech probability above which a turn is noise, not words
@@ -61,11 +64,11 @@ TAMIL_WHISPER = os.getenv("TAMIL_WHISPER", "large-v3-turbo").strip() or "large-v
 TAMIL_SURE = 0.7  # how sure the language check must be that it's Tamil
 HALLUCINATIONS = {"you", "thank you", "thanks", "thank you for watching", "thanks for watching", "bye", "okay", "so",
                   "subtitles by the amara org community", "please subscribe", "the end", "hmm", "mm", "uh", "um"}
-WORDS = re.compile(r"[^a-z0-9' ]+")
+WORDS = re.compile(r"[^a-z0-9'\u0b80-\u0bff ]+")  # what isn't an English or Tamil word
 # his two names as Whisper may write them: "Kumbha" (Kumba, Koomba, Cumba, Gumba, Kumbh, Kumber) and
 # "Kumbhakarna" (Kumbakarna, Kumbha Karna, Kumbhakaran, Kumbkaran)
 KUMBHA_NAME = r"[kcg](?:u|oo|o)mb(?:ha?|aa?|ah|er)"  # never a bare "comb"
-KUMBHA_HEARD = rf"(?:[kcg](?:u|oo|o)mbh?a?[\s-]?k[ae]ra?n(?:a|ah|an)?|{KUMBHA_NAME})"
+KUMBHA_HEARD = rf"(?:[kcg](?:u|oo|o)mbh?a?[\s-]?k[ae]ra?n(?:a|ah|an)?|{KUMBHA_NAME})(?!\s+mela\b)"  # not the Kumbh Mela
 # the wake phrase, only at the very start of a turn: "Hey Kumbha", "Wake up, Kumbhakarna", "Kumbhakarna, wake up"
 WAKE_PREFIX = re.compile(rf"^\s*(?:(?:hey|he|hi|hello|ok|okay|yo|hay|hai|a)[\s,]+|wake(?:[\s-]*up)?[\s,]+)?"
                          rf"{KUMBHA_HEARD}\b(?:[\s,]+wake(?:[\s-]*up)?\b)?[\s,.!?-]*", re.I)
@@ -73,8 +76,14 @@ NAME_VARIANTS = {"ravana": ["revana", "revane", "ravane", "ravanah", "ravanay", 
                             "ravanna", "raavana", "rawana", "ravan", "ravena", "ravenna"]}
 MOUTH_DT = 0.04  # lip-sync frame length (s)
 ROUND_FROM, WIDE_FROM = 0.8, 0.06  # spectrum shares where "oo" rounding and "ee" widening start
-SLEEP_WORDS = re.compile(r"\b(go (?:back )?to sleep|that'?s all|that is all|thanks,? kumbh\w*|thank you,? kumbh\w*|goodbye|good bye|"
-                         r"never mind)\b", re.I)
+# a sleep phrase as the last thing said ("I'm done, go to sleep", "no, that's all, thanks"), not a sentence that only
+# contains one: "never mind, open YouTube", "remind me to go to sleep at 11"
+_POLITE = (rf"(?:ok|okay|alright|right|no|nope|yes|yeah|hey|well|so|and|now|then|just|please|for now|for today|today|tonight|"
+           rf"thanks|thank you|you can|you may|see you(?: (?:later|soon|tomorrow))?|good ?night|bye|da|bro|master|"
+           rf"{KUMBHA_HEARD}|r[ae]+v[ae]nn?a\w*)")
+SLEEP_WORDS = re.compile(rf"^\W*(?:{_POLITE}\W+)*(?:go (?:back )?to sleep|that(?:'?s| is) all(?: i (?:need|want)(?:ed)?)?|good ?bye|"
+                         rf"never ?mind|(?:thanks|thank you),? {KUMBHA_HEARD})(?:\W+{_POLITE})*\W*$", re.I)
+ONLY_POLITE = re.compile(rf"^\W*{_POLITE}(?:\W+{_POLITE})*\W*$", re.I)
 # "bye" as the whole turn ("Okay, bye", "Bye bye Ravana"), not inside a sentence ("she said bye")
 BYE = re.compile(rf"^\W*(?:(?:ok|okay|alright|right|thanks|thank you)\W+)*(?:good\W*)?bye(?:\W+(?:bye|now|da|good night|"
                  rf"see you(?: later)?|{KUMBHA_HEARD}|r[ae]+v[ae]nn?a\w*))*\W*$", re.I)
@@ -94,7 +103,12 @@ def greeting() -> str:
 
 
 def is_goodbye(text: str) -> bool:
-    return bool(SLEEP_WORDS.search(text) or BYE.match(text))
+    if SLEEP_WORDS.match(text) or BYE.match(text):
+        return True
+    parts = [p for p in re.split(r"[,.!?;]+", text) if p.strip()]
+    while len(parts) > 1 and ONLY_POLITE.match(parts[-1]):  # "Go to sleep. Thanks."
+        parts.pop()
+    return len(parts) > 1 and bool(SLEEP_WORDS.match(parts[-1]))
 
 
 def goodbye() -> str:
@@ -125,7 +139,7 @@ def parse_switch(text: str, current: str) -> tuple[str | None, str]:
     rules = [
         ("chat", rf"{lead}(?:switch|change|go)\s+(?:over\s+)?(?:to|the)\s+"  # Whisper sometimes writes "switch the ..."
                  rf"(?:the\s+)?(?:(?:other|second)(?:\s+(?:mode|person|one|assistant|character)\b|[\s.!?]*$)|"  # not "the other tab"
-                 rf"(?:chat|conversation|talk(?:ing)?)(?:\s+(?:mode|person|one|assistant|character))?\b)"),
+                 rf"(?:chat(?!\s*g\W?\s*p)|conversation|talk(?:ing)?)(?:\s+(?:mode|person|one|assistant|character))?\b)"),  # not "go to Chat GPT"
         ("chat", rf"{lead}(?:(?:(?:switch|change|go|talk)(?:\s+it)?\s+)?(?:over\s+)?(?:to|too|two|do|du)|{to})\s+{name}\b"),  # "(switch) to Ravana"
         ("chat", rf"^(?:{hey}{name}\b|(?:let me\s+)?talk\s+to\s+{name}\b|(?:chat|conversation|talk(?:ing)?)\s+mode\b|{name}[\s.!?]*$)"),
         ("kumbha", rf"^(?:{ask}(?:(?:switch|change|go|talk|speak)(?:\s+(?:it|me))?\s+(?:back\s+|over\s+)?(?:to|the|too|two|with)|back\s+to|to|{to})\s+"
@@ -159,7 +173,10 @@ def wake_rest(text: str) -> str | None:
     return text[m.end():].strip() if m else None
 
 
-LANGUAGE_ASK = re.compile(r"\b(?:talk|speak|reply|answer|switch)\b(?:\s+\w+){0,3}?\s+(english|tanglish|tamil)\b"
+# only as a request of its own: "talk to me in English, please", not "answer this English question"
+LANGUAGE_ASK = re.compile(r"\b(?:talk|speak|reply|answer|switch)\b(?:\s+(?:to|back|over|with|me|us|in|into|only|just|again|now|please|always))*"
+                          r"\s+(english|tanglish|tamil)\b(?=(?:\s+(?:please|now|only|again|instead|always|mode|language|from now(?: on)?|to me|"
+                          r"with me|da|bro|kumbha\w*|ravana))*\s*(?:$|[,.!?;]|and\b|then\b|because\b))"
                           r"|\b(english|tanglish|tamil)[\s-]*(?:la|le|lae|il)\s+(?:pesu|pesunga|pesuda|pesu da|talk|speak)\b", re.I)
 LANGUAGE_QUESTION = re.compile(r"^\s*(how|what|why|which|when)\b", re.I)
 
@@ -221,10 +238,11 @@ def wake_heard(stt: WhisperModel, audio: np.ndarray, chat: bool | None = None) -
     return rest
 
 
-def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bool | None = None) -> str:
+def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bool | None = None, answer: bool = False) -> str:
     """Words in the audio, or "" when Whisper thinks it was noise (it invents phrases like "Thank you" then).
     keep=False: not kept in data/heard (standby, when the mic hears the room and not someone talking to him).
-    chat: the chat character can be switched to (the tray's Ravana switch), so his name is a hotword too."""
+    chat: the chat character can be switched to (the tray's Ravana switch), so his name is a hotword too.
+    answer: he has just asked a yes-or-no question, so a clear "okay" is an answer."""
     hot = hotwords(chat)
     segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot)[0])
     text = " ".join(s.text for s in segs).strip()
@@ -234,8 +252,9 @@ def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bo
     log.debug("Heard %r (no-speech %.2f, logprob %.2f)", text, quiet, logp)
     if keep:
         save_heard(audio, text)
-    said_bye = plain(text) == "bye" and quiet < BYE_NO_SPEECH and logp > BYE_LOGPROB
-    if quiet > NO_SPEECH or logp < -1.2 or (plain(text) in HALLUCINATIONS and not said_bye) or echoed_hotwords(text, hot):
+    clear = quiet < BYE_NO_SPEECH and logp > BYE_LOGPROB
+    meant = clear and (plain(text) == "bye" or answer and plain(text) == "okay")
+    if quiet > NO_SPEECH or logp < -1.2 or (plain(text) in HALLUCINATIONS and not meant) or echoed_hotwords(text, hot):
         log.info("Ignored as noise: %r", text)
         return ""
     return text
@@ -309,6 +328,7 @@ class Listener:
         self.carry: list[np.ndarray] = []  # audio of the person talking over Kumbha
         self.stream: sd.InputStream | None = None
         self.hold = threading.Event()  # set while a question has the mic: watch() doesn't read it
+        self.last_start = 0.0  # monotonic time that turn began (0: it began while Kumbha was talking)
         self.last_end = 0.0  # monotonic time the last turn returned by listen() ended (see playback.py)
 
     def _on_audio(self, data, frames, t, status) -> None:
@@ -369,7 +389,7 @@ class Listener:
                on_level=None, wait_s: float | None = None) -> np.ndarray | None:
         """Wait for speech, return it once you pause for ~0.8 s.
 
-        None if `stop` is set first, or if nobody starts talking within `wait_s` seconds. If the person
+        None as soon as `stop` is set (even in the middle of a noise), or if nobody starts talking within `wait_s` seconds. If the person
         just talked over Kumbha, that speech is the start of this turn."""
         start_th = self.start_level()
         stop_frames = int(0.8 * SR / BLOCK)
@@ -379,13 +399,13 @@ class Listener:
         deadline = time.monotonic() + wait_s if wait_s else None
         with self.session():
             if self.carry:
-                buf, self.carry = self.carry, []
+                buf, self.carry, self.last_start = self.carry, [], 0.0
                 log.debug("Turn starts with %.1f s said over Kumbha", len(buf) * BLOCK / SR)
             else:
                 self._drain()  # older audio isn't part of this turn
                 buf = []
             while True:
-                if not buf and ((stop is not None and stop.is_set()) or (deadline and time.monotonic() > deadline)):
+                if (stop is not None and stop.is_set()) or (not buf and deadline and time.monotonic() > deadline):
                     return None
                 try:
                     c = self.q.get(timeout=0.1)
@@ -405,7 +425,7 @@ class Listener:
                             log.info("Room noise now %.0f dBFS (was %.0f)", self.noise_db, was)
                     voiced = voiced + 1 if lv > start_th else 0
                     if voiced >= 5:  # 150 ms of speech starts a turn (a click or a cough doesn't)
-                        buf = list(ring)
+                        buf, self.last_start = list(ring), time.monotonic()
                     continue
                 buf.append(c)
                 quiet = quiet + 1 if lv < start_th else 0
@@ -451,6 +471,21 @@ class Listener:
 
 
 # ---------- speaking ----------
+
+def next_sentence(text: str) -> tuple[str, str] | None:
+    """The first whole sentence of streamed text and what follows it; None while there isn't one yet."""
+    for m in SENTENCE_END.finditer(text):
+        if m.end() <= SENTENCE_MIN:
+            continue
+        if text[m.start()] == ".":
+            word = re.search(r"\S*$", text[:m.start()]).group().lower().lstrip("(\"'")
+            if word in ABBREVIATIONS or len(word) == 1 and word.isalpha() and word not in "ivx":  # "Dr. Kumar", "A. R. Rahman", but "Chola I."
+                continue
+            if word.isdigit() and (m.end() == len(text) or re.search(r"(?:^|\n)\s*\d+$", text[:m.start()])):
+                continue  # "83." may go on with "5"; "2." at the start of a line numbers a list
+        return text[:m.end()], text[m.end():].lstrip()
+    return None
+
 
 def clean_for_speech(t: str) -> str:
     t = re.sub(r"[*_#`>\[\]]", "", t)
@@ -528,9 +563,12 @@ class Speaker:
         if text:
             self.q.put(text)
 
-    def is_echo(self, heard: str) -> bool:
-        """True if `heard` is (the start of) something Kumbha just said: the mic picked up his own voice."""
-        if not self.playing and time.monotonic() - self.last_played > ECHO_WINDOW_S:
+    def is_echo(self, heard: str, started: float = 0.0) -> bool:
+        """True if `heard` is (the start of) something Kumbha just said: the mic picked up his own voice.
+        started: when the turn began (Listener.last_start), 0 if unknown. "Open YouTube" said a moment after "Shall I
+        play music or open YouTube?" is an answer."""
+        if not self.playing and (time.monotonic() - self.last_played > ECHO_WINDOW_S
+                                 or started - self.last_played > ECHO_TAIL_S):
             return False
         h = plain(heard)
         if not h:
@@ -583,10 +621,11 @@ class Speaker:
                         self.on_speaking()
                     if self.on_audio:
                         self.on_audio(mouth_frames(out[0], out[1]), MOUTH_DT, self.delay)
-                    self.recent.append(text)
-                    self.playing = True
-                    sd.play(*out)
-                    sd.wait()
+                    if gen == self.gen:  # not stopped meanwhile
+                        self.recent.append(text)
+                        self.playing = True
+                        sd.play(*out)
+                        sd.wait()
             except Exception:
                 log.exception("Voice error while playing: %s", text)
             finally:
@@ -613,7 +652,10 @@ def reply(brain: Brain, speaker: Speaker, user_text: str, on_text=None, on_thoug
     With `tools` the brain can act on the PC; each result goes to on_action(name, result)."""
     log.info("You: %s", to_tanglish(user_text))
     t0, full, shown, pending, acted = time.perf_counter(), "", "", "", False
-    filler = threading.Timer(FILLER_AFTER_S, lambda: speaker.say(random.choice(FILLERS)))
+    def fill() -> None:
+        if abort is None or not abort.is_set():  # not after he was told to stop
+            speaker.say(random.choice(FILLERS))
+    filler = threading.Timer(FILLER_AFTER_S, fill)
     filler.start()
 
     def run_tool(name: str, args: dict) -> dict:
@@ -649,9 +691,9 @@ def reply(brain: Brain, speaker: Speaker, user_text: str, on_text=None, on_thoug
             if new and on_text:
                 on_text(new)
             pending += new
-            while (m := SENTENCE_END.match(pending)) and len(m.group(1)) > 12:
-                speaker.say(m.group(1))
-                pending = pending[m.end():]
+            while found := next_sentence(pending):
+                sentence, pending = found
+                speaker.say(sentence)
     finally:
         filler.cancel()
     answer = REMEMBER.sub("", full).rstrip()
