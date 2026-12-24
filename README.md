@@ -98,12 +98,14 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 - ✅ **Widget.** Kumbha on or off (on means the hotkey and the wake word work), subtitles on or off, model health
   (brain, Gemini quota, ears, voice speed, microphone) and the Ravana switch.
 - ✅ **The island.** While Kumbha is awake, a small round black card with only his live face sits at the top middle of the
-  screen; a ring round the face (red for Kumbha, red, green and blue lines running round it for Ravana) glows with your voice, with his, and while he thinks. It grows out of the top and folds back in when
+  screen; a ring round the face (red for Kumbha, glowing purple for Ravana, with light running round it) glows with your voice, with his, and while he thinks. It grows out of the top and folds back in when
   he sleeps. With subtitles on, it turns into a Dynamic-Island capsule while he talks: a small face on the left and his
   words typed in beside it, one by one (three lines, then they scroll); with subtitles off it stays a card. Click the island to type: it becomes a capsule with the
   text box inside. Sizes follow the screen, and the rounded edges are smooth (the window is see-through around them).
   The island never takes the keyboard focus by itself, so "minimise this" still means the window you were in.
-- ✅ **Start with Windows.** A Startup shortcut that runs Kumbha with `pythonw` (no console window).
+- ✅ **Start with Windows.** A Startup shortcut that runs Kumbha with `pythonw` (no console window). If the microphone, the GPU or
+  Ollama isn't ready yet right after sign-in, he tries again; and if the microphone drops out later (the PC slept, a headset was
+  unplugged), he picks it up again by himself.
 
 **The full-screen card (`uv run kumbha --card`)**
 - ✅ **Full-screen display.** A black-and-red sci-fi screen in its own window: clock, status, conversation in large text, mic and message box.
