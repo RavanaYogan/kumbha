@@ -15,3 +15,7 @@ data/
 engines/
 finetune/
 logs/
+
+# the installer build (packaging/build.py)
+build/
+dist/

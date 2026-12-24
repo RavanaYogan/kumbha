@@ -26,7 +26,7 @@ import pystray
 import webview
 from PIL import Image, ImageDraw
 
-from kumbha import ROOT
+from kumbha import APP_DIR, INSTALLED, ROOT
 
 log = logging.getLogger(__name__)
 
@@ -74,7 +74,7 @@ def set_autostart(on: bool) -> bool:
     ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:K_LINK); $s.TargetPath = $env:K_EXE; "
           "$s.Arguments = '-m kumbha.app'; $s.WorkingDirectory = $env:K_DIR; $s.Description = 'Kumbha voice assistant'; $s.Save()")
     r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True,
-                       env=os.environ | {"K_LINK": str(STARTUP_LINK), "K_EXE": str(exe), "K_DIR": str(ROOT)},
+                       env=os.environ | {"K_LINK": str(STARTUP_LINK), "K_EXE": str(exe), "K_DIR": str(APP_DIR)},
                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
     ok = r.returncode == 0 and STARTUP_LINK.exists()
     log.info("Start with Windows: %s", "on" if ok else f"failed ({r.stderr.strip()[:200]})")
@@ -375,6 +375,9 @@ class Tray:
             item("Start with Windows", lambda: self.controls.set("autostart", not self.controls.get("autostart")),
                  checked=lambda _: self.controls.get("autostart")),
             pystray.Menu.SEPARATOR,
+            item(lambda _: self.controls.update_label(),
+                 lambda: self.controls.update("install" if self.controls.updater.state == "ready" else "check"),
+                 enabled=lambda _: self.controls.updater.state not in ("source", "checking", "downloading", "installing")),
             item("Quit Kumbha", lambda: self.controls.quit()),
         )
         self.icon = pystray.Icon("Kumbha", self.images["on"], "Kumbha", menu)
@@ -407,6 +410,8 @@ def start(base_url: str, controls) -> None:
         tray.run()
         controls.attach(island=island, widget=widget, tray=tray)
         log.info("Tray, island and widget ready")
+        if INSTALLED and autostart_on():  # the shortcut may still start a git checkout: make it start this copy
+            threading.Thread(target=set_autostart, args=(True,), name="autostart", daemon=True).start()
 
     webview.start(ready, gui="edgechromium", private_mode=False, storage_path=str(ROOT / "data" / "webview"))
     tray.stop()

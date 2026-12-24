@@ -45,6 +45,9 @@
   footer button { font: inherit; color: #f2f2f4; background: #1d1d21; border: 1px solid var(--line); border-radius: 8px;
                   padding: 4px 12px; cursor: pointer; }
   footer button:hover { background: rgba(var(--rgb), .25); }
+  footer button.plain { background: none; border: 0; padding: 0 0 0 6px; color: var(--muted); text-decoration: underline dotted; }
+  footer button.plain:hover { color: #f2f2f4; background: none; }
+  footer button.plain:disabled { text-decoration: none; cursor: default; }
 </style>
 </head>
 <body>
@@ -75,7 +78,7 @@
       <button class="sw" id="english" role="switch" aria-checked="false" aria-label="Ravana talks English"></button></div>
   </div>
 
-  <footer><span id="version"></span><button id="quit">Quit Kumbha</button></footer>
+  <footer><span><span id="version"></span><button class="plain" id="update" hidden></button></span><button id="quit">Quit Kumbha</button></footer>
 </div>
 <script>
   const $ = (id) => document.getElementById(id);
@@ -102,6 +105,13 @@
       return row;
     }));
     $("version").textContent = h.version;
+    const u = h.update || {}, b = $("update");  // installed copies only; a git checkout updates with git pull
+    b.hidden = !u.state || u.state === "source";
+    b.textContent = { checking: "Checking…", downloading: `Downloading ${u.progress}%`, ready: `Update to ${u.latest}`,
+                      installing: "Installing…", latest: "Up to date", failed: "Check failed: retry" }[u.state] || "Check for updates";
+    b.title = u.state === "ready" ? "Restart Kumbha and install the update" : "";
+    b.disabled = ["checking", "downloading", "installing"].includes(u.state);
+    b.dataset.action = u.state === "ready" ? "install" : "check";
   }
   async function refresh() {
     try {
@@ -120,6 +130,7 @@
     };
   }
   $("quit").onclick = () => post("/api/quit");
+  $("update").onclick = async () => { await post("/api/update", { action: $("update").dataset.action }); setTimeout(refresh, 300); };
   addEventListener("blur", () => api()?.hide());  // closes like a tray flyout when you click elsewhere
   addEventListener("keydown", (e) => { if (e.key === "Escape") api()?.hide(); });
   addEventListener("focus", refresh);

@@ -49,7 +49,7 @@ import requests
 from dotenv import load_dotenv
 from google.genai import types
 
-from kumbha import ROOT
+from kumbha import ROOT, VERSION
 from kumbha import assistant as A
 from kumbha import brains as B
 from kumbha import decide
@@ -62,13 +62,13 @@ from kumbha.log import setup_logging
 
 log = logging.getLogger(__name__)
 
-PORT = 8765
+PORT = int(os.getenv("KUMBHA_PORT", "8765"))  # another port only for tests (the tray widget follows it)
 HOST = "127.0.0.1"  # this PC only; never 0.0.0.0
 ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}  # Host header check stops DNS-rebinding pages
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
 TOKEN = secrets.token_urlsafe(32)  # new every run; only the card's own page gets it
 TOKEN_SLOT = b"__KUMBHA_TOKEN__"  # placeholder in index.html
-API = {"/api/text", "/api/wake", "/api/stop", "/api/password", "/api/settings", "/api/quit"}
+API = {"/api/text", "/api/wake", "/api/stop", "/api/password", "/api/settings", "/api/quit", "/api/update"}
 PAGES = {"/": "index.html", "/island": "island.html", "/widget": "widget.html"}  # served with this run's token
 MAX_BODY, MAX_TEXT, MAX_CODE = 16 * 1024, 2000, 128  # bytes; characters
 DRAIN_MAX = 64 * 1024  # a refused request's body is read and dropped up to this size, so the refusal arrives cleanly
@@ -755,7 +755,9 @@ class Engine:
                 msg = "I've used up today's free Gemini requests. Try again later."
             elif code == 503:
                 msg = "Gemini is overloaded right now. Try again in a moment."
-            elif isinstance(e, (requests.ConnectionError, requests.Timeout, httpx.TransportError)):  # httpx: Gemini's client
+            elif no_connection(e) and self.who == "chat":
+                msg = f"No internet, Master. {B.chat_name()} needs it. Say switch to Kumbha: he works offline."
+            elif no_connection(e):
                 msg = "I can't reach my brain. Check the internet, or that Ollama is running."
             else:
                 msg = "Sorry, something went wrong. It's in the log."
@@ -978,6 +980,10 @@ def make_handler(hub: Hub, engine: Engine, controls: "Controls"):
                     controls.set(k, v)
             elif path == "/api/quit":
                 threading.Thread(target=controls.quit, daemon=True).start()
+            elif path == "/api/update":  # the widget's update button: check, or restart into the downloaded update
+                if body.get("action") not in ("check", "install"):
+                    return self._refuse(400, "action must be check or install")
+                controls.update(body["action"])
             elif path == "/api/wake":
                 engine.hotkey()
             else:
@@ -1009,6 +1015,9 @@ class Controls:
             engine.on.clear()
         hub.emit(type="settings", subtitles=self.values["subtitles"])
         hub.listeners.append(self._on_event)
+        from kumbha.update import Updater
+        self.updater = Updater(on_change=self._update_changed)
+        self.updater.start()
 
     def attach(self, island=None, widget=None, tray=None) -> None:
         self.island, self.widget, self.tray = island, widget, tray
@@ -1069,7 +1078,28 @@ class Controls:
                 text += f" ({B.chat_name()})"
         return {"kumbha": self.values["kumbha"], "subtitles": self.values["subtitles"], "ravana": self.values["ravana"],
                 "english": self.values["english"], "ravana_possible": self.ravana_possible(), "autostart": self.get("autostart"), "hotkey": pretty_key(HOTKEY),
-                "chat_name": B.chat_name(), "status": text, "parts": self.engine.health(), "version": "Kumbha 0.2"}
+                "chat_name": B.chat_name(), "status": text, "parts": self.engine.health(), "version": f"Kumbha {VERSION}",
+                "update": self.updater.info()}
+
+    def update(self, action: str) -> None:
+        """'check': look for a newer release now. 'install': quit and let the downloaded installer update and restart
+        him (only once it is ready)."""
+        if action == "check":
+            self.updater.check_soon()
+        elif self.updater.install(restart=True):
+            threading.Thread(target=self.quit, daemon=True).start()
+
+    def update_label(self) -> str:
+        """The tray menu's update item."""
+        u = self.updater
+        return {"source": "Updates: git pull (run from source)", "checking": "Checking for updates…",
+                "downloading": f"Downloading update {u.progress}%", "ready": f"Restart to update to {u.latest}",
+                "latest": f"Up to date ({u.current}): check again",
+                "installing": "Installing the update…"}.get(u.state, "Check for updates")
+
+    def _update_changed(self) -> None:
+        if self.tray:
+            self.tray.icon.update_menu()
 
     def _on_event(self, ev: dict) -> None:
         if ev.get("type") in ("state", "character"):
@@ -1093,6 +1123,8 @@ class Controls:
 
     def quit(self) -> None:
         log.info("Quit")
+        if self.updater.install(restart=False):  # nothing to do unless an update is ready and not yet installing
+            log.info("A downloaded update installs now that Kumbha quits")  # like Nyabagam: installs on quit
         if self.tray:
             self.tray.stop()
         try:
@@ -1103,6 +1135,25 @@ class Controls:
             log.exception("Closing the windows failed")
         if self.server and not self.island:
             threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+
+try:  # google-genai talks through httpx2, its own copy of httpx: its errors are not httpx's
+    import httpx2
+    NET_ERRORS = (requests.ConnectionError, requests.Timeout, httpx.TransportError, httpx2.TransportError)
+except ImportError:
+    NET_ERRORS = (requests.ConnectionError, requests.Timeout, httpx.TransportError)
+NET_ERRORS += (ConnectionError, TimeoutError, socket.gaierror)
+
+
+def no_connection(e: BaseException | None) -> bool:
+    """True when a reply failed for want of a network: the error or anything that caused it is a connection error."""
+    seen = set()
+    while e is not None and id(e) not in seen:
+        if isinstance(e, NET_ERRORS):
+            return True
+        seen.add(id(e))
+        e = e.__cause__ or e.__context__
+    return False
 
 
 def pretty_key(combo: str) -> str:
