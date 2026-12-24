@@ -43,6 +43,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import psutil
 import requests
 from dotenv import load_dotenv
@@ -192,9 +193,9 @@ class Hub:
             self.clients.remove(q)
 
     def emit(self, **ev) -> None:
-        if ev["type"] in {"state", "mic", "ready", "character", "settings"}:
-            self.sticky[ev["type"]] = ev
         with self.lock:
+            if ev["type"] in {"state", "mic", "ready", "character", "settings"}:
+                self.sticky[ev["type"]] = ev
             for q in self.clients:
                 q.put(ev)
         for f in self.listeners:
@@ -217,6 +218,7 @@ class Engine:
         self.on.set()
         self.ravana_on = not B.LOCAL_ONLY  # the chat character may be switched to (the tray's Ravana switch)
         self.phase = "starting"
+        self.base = ("starting", "")  # the last state that isn't "speaking", with its detail
         self.speaker: A.Speaker | None = None
         self.tools: T.Tools | None = None
         self.ear: A.Listener | None = None
@@ -267,7 +269,23 @@ class Engine:
     def state(self, s: str, detail: str = "") -> None:
         log.debug("State: %s %s", s, detail)
         self.phase = s
+        if s != "speaking":
+            self.base = (s, detail)
         self.hub.emit(type="state", state=s, detail=detail)
+
+    def resting(self) -> bool:
+        """Not in a conversation (a reminder spoken in standby doesn't count as one)."""
+        return self.base[0] in ("asleep", "starting", "error", "off")
+
+    def announce(self, text: str) -> None:
+        """A reminder, said whenever it's due. Afterwards the state is what it was: in standby the island folds
+        away again and the hotkey still wakes him."""
+        base = self.base
+        self.speaker.say(text)
+        if base[0] in ("asleep", "off", "listening"):
+            self.speaker.wait()
+            if self.phase == "speaking" and self.base is base:
+                self.state(*base)
 
     def thought(self, title: str, text: str) -> None:
         self.state("thinking", title)
@@ -284,7 +302,7 @@ class Engine:
             self.on.set()
             return
         self.on.clear()
-        if self.phase not in ("asleep", "starting", "error", "off"):
+        if not self.resting():
             self.hotkey()  # ends the conversation with a goodbye
         self.wake.set()  # stops listening for the wake word
 
@@ -342,7 +360,7 @@ class Engine:
         log.info("Hotkey while %s", self.phase)
         if not self.on.is_set():
             return
-        if self.phase in ("asleep", "starting", "error") or self.asking:
+        if self.resting() or self.asking:
             self.wake.set()
             return
         self.ending.set()
@@ -419,8 +437,8 @@ class Engine:
             log.exception("Checking the PC's own sound failed")
         return False
 
-    def hear(self, audio, keep: bool = True) -> str:
-        """What was said: in Tamil script when the Tamil ear hears Tamil, else in English."""
+    def hear(self, audio, keep: bool = True, answer: bool = False) -> str:
+        """What was said: in Tamil script when the Tamil ear hears Tamil, else in English. answer: to a yes-or-no question."""
         if self.tamil_ear:
             try:
                 if text := self.tamil_ear.hear(audio):
@@ -430,7 +448,7 @@ class Engine:
             except Exception:
                 log.exception("The Tamil ear failed: English only from now on")
                 self.tamil_ear = None
-        return A.transcribe(self.stt, audio, keep=keep, chat=self.chat_ready())
+        return A.transcribe(self.stt, audio, keep=keep, chat=self.chat_ready(), answer=answer)
 
     def ask_yes(self, question: str) -> bool:
         """Before an action that reaches other people or loses work (a call, closing a window): ask out loud and
@@ -452,8 +470,10 @@ class Engine:
                 if self.ending.is_set() or (audio is None and typed is None):
                     log.info("No answer to '%s': not doing it", question)
                     return False
-                said = typed if typed is not None else self.hear(audio, keep=False)
-                if said and typed is None and (self.speaker.is_echo(said) or self.from_pc(audio, said)):
+                said = typed if typed is not None else self.hear(audio, keep=False, answer=True)
+                # "yes" is also in "Sorry, yes or no?": one or two words are an answer, not his echo
+                echo = len(said.split()) > 2 and self.speaker.is_echo(said)
+                if said and typed is None and (echo or self.from_pc(audio, said)):
                     said = ""
                 answer = decide.yes_no(said)
                 log.info("Asked '%s', heard %r: %s", question, said, {True: "yes", False: "no", None: "unclear"}[answer])
@@ -468,6 +488,26 @@ class Engine:
             self.ear.hold.clear()
             self.state("thinking")
 
+    def _ready(self, what: str, make):
+        """make(), tried again for about a minute: right after Windows starts, the microphone, the GPU or Ollama may
+        not be ready yet."""
+        for wait in (3, 5, 10, 20, 30, None):
+            try:
+                return make()
+            except (Exception, SystemExit) as e:
+                if wait is None:
+                    raise
+                log.warning("%s not ready (%s): trying again in %d s", what, str(e)[:160], wait)
+                self.state("starting", f"{what} not ready yet: trying again")
+                time.sleep(wait)
+
+    def find_sound(self) -> None:
+        """Look for the sound devices again after the microphone failed (the PC slept, a headset was unplugged)."""
+        try:
+            self.pc.reopen(A.find_devices)
+        except Exception as e:
+            log.warning("Looking for the sound devices failed: %s", str(e)[:160])
+
     def run(self) -> None:
         try:
             self._run()
@@ -481,7 +521,8 @@ class Engine:
     def _run(self) -> None:
         self.hub.emit(type="mic", on=False)
         self.state("starting", "Waking up the brain")
-        self.brains["kumbha"] = brain = B.kumbha_brain(B.Memory())
+        memory = B.Memory()
+        self.brains["kumbha"] = brain = self._ready("The brain is", lambda: B.kumbha_brain(memory))
         if B.LOCAL_ONLY:  # one local brain answers everything (Gemini only for hard questions)
             log.info("LOCAL_ONLY: %s answers everything; %s starts switched off", brain.label, B.chat_name())
         try:  # the chat character: Gemini and his own memory file (switched on and off in the tray)
@@ -499,15 +540,25 @@ class Engine:
                                  on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay),
                                  on_line=lambda text, start, length: self.hub.emit(
                                      type="line", text=tamil.to_tanglish(text), start=start, length=length))
-        self.tools = T.Tools(say=self.speaker.say, notify=self.hub.emit, ask_password=self.ask_password,
+        self.tools = T.Tools(say=self.announce, notify=self.hub.emit, ask_password=self.ask_password,
                              ask_yes=self.ask_yes)
         self.state("starting", "Loading the ears")
-        stt = self.stt = A.WhisperModel(WHISPER, device="cuda", compute_type="float16")
+        stt = self.stt = self._ready("Speech recognition is", lambda: A.WhisperModel(WHISPER, device="cuda", compute_type="float16"))
         if A.TAMIL_EAR:
             self.tamil_ear = A.TamilEar()
             threading.Thread(target=self.tamil_ear.load, daemon=True).start()
         ear = self.ear = A.Listener()
-        ear.calibrate()
+
+        def mic() -> None:
+            try:
+                ear.calibrate()
+            except Exception:
+                self.find_sound()
+                raise
+        try:
+            self._ready("The microphone is", mic)
+        except Exception:  # standby keeps looking for it; the hotkey and typing work meanwhile
+            log.exception("No microphone yet")
         self.hub.emit(type="character", who="kumbha", name=NAME)
         self.hub.emit(type="ready", model=brain.label)
         log.info("Ready. %s to talk.", f'Say "Hey Kumbha" or press {HOTKEY}' if VOICE_WAKE else f"Press {HOTKEY}")
@@ -534,35 +585,48 @@ class Engine:
                 self.speaker.say(self.hello())
                 self.speaker.wait()
             self.hub.emit(type="mic", on=True)
-            with ear.session():  # one open mic for the whole conversation (closed again in standby)
-                self._conversation(stt, ear, typed)
+            try:
+                with ear.session():  # one open mic for the whole conversation (closed again in standby)
+                    self._conversation(stt, ear, typed)
+            except Exception:  # the microphone went away: standby finds it again
+                log.exception("The conversation stopped")
+                self.speaker.say("Sorry, I lost the microphone. Call me again in a moment.")
+                self.speaker.wait()
+                self.find_sound()
             self.hub.emit(type="mic", on=False)
             self.ending.clear()
             self.wake.clear()  # a second press during the goodbye mustn't wake him straight back up
+            if not self.inbox.empty():  # but something typed meanwhile is answered now, not at the next wake-up
+                self.wake.set()
 
     def _sleep(self, stt, ear: A.Listener) -> str | None:
         """Standby until the hotkey, typed text or (VOICE_WAKE) a spoken wake phrase. Returns what was said after
-        the wake phrase ("" for the phrase alone), or None when woken another way."""
-        global VOICE_WAKE
-        try:
-            if VOICE_WAKE:
+        the wake phrase ("" for the phrase alone), or None when woken another way. He may be in standby for days: when
+        the mic fails (the PC slept, a headset was unplugged) he looks for it again until it's back."""
+        failures = 0
+        while VOICE_WAKE and not self.wake.is_set():
+            try:
                 with ear.session():
                     while not self.wake.is_set():
                         audio = ear.listen(stop=self.wake, max_s=8.0)
                         if audio is None:
                             break
                         rest = A.wake_heard(stt, audio, chat=self.chat_ready())
+                        if failures:
+                            log.info("Listening for the wake phrase again")
+                            failures = 0
                         if rest is not None and self.from_pc(audio, f"Kumbha {rest}"):
                             continue
                         if rest is not None:
                             log.info("Woken by voice")
                             return rest
-            else:
-                self.wake.wait()
-        except Exception:  # e.g. the mic or CUDA failing: fall back to the hotkey for this run
-            log.exception("Listening for the wake phrase failed; the hotkey still works")
-            VOICE_WAKE = False
-            self.wake.wait()
+            except Exception:
+                failures += 1
+                if failures == 1:
+                    log.exception("Listening for the wake phrase failed: trying again (the hotkey works meanwhile)")
+                if not self.wake.wait(min(30, 3 * failures)):
+                    self.find_sound()
+        self.wake.wait()
         self.wake.clear()
         return None
 
@@ -592,7 +656,7 @@ class Engine:
                     else:
                         log.info("Conversation over")
                     return
-                if audio is not None:
+                if audio is not None and text is None:  # typed words win over what the mic picked up meanwhile
                     self.state("thinking", "Transcribing")
                     try:
                         text = self.hear(audio)
@@ -603,12 +667,12 @@ class Engine:
                         self.speaker.say("Sorry, my ears glitched. Check the log.")
                         self.speaker.wait()
                         return
-                    if text and self.speaker.is_echo(text) and not spoken_command(text):  # the mic heard Kumbha herself
+                    if text and self.speaker.is_echo(text, ear.last_start) and not spoken_command(text):  # the mic heard Kumbha herself
                         log.info("Ignored my own voice: %r", text)
                         text = ""
                     if text and self.from_pc(audio, text):  # a video, a call or a sample playing on the PC
                         text = ""
-                    if not text:
+                    if not text or self.ending.is_set():  # nothing said, or the hotkey pressed while he worked it out
                         text = None
                         continue
             text = A.normalize_wake(text)  # "Wake up, Kumbhakarna, open YouTube" -> "hey Kumbha, open YouTube"
@@ -691,7 +755,7 @@ class Engine:
                 msg = "I've used up today's free Gemini requests. Try again later."
             elif code == 503:
                 msg = "Gemini is overloaded right now. Try again in a moment."
-            elif isinstance(e, (requests.ConnectionError, requests.Timeout)):
+            elif isinstance(e, (requests.ConnectionError, requests.Timeout, httpx.TransportError)):  # httpx: Gemini's client
                 msg = "I can't reach my brain. Check the internet, or that Ollama is running."
             else:
                 msg = "Sorry, something went wrong. It's in the log."
