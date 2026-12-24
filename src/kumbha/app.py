@@ -488,6 +488,26 @@ class Engine:
             self.ear.hold.clear()
             self.state("thinking")
 
+    def _ready(self, what: str, make):
+        """make(), tried again for about a minute: right after Windows starts, the microphone, the GPU or Ollama may
+        not be ready yet."""
+        for wait in (3, 5, 10, 20, 30, None):
+            try:
+                return make()
+            except (Exception, SystemExit) as e:
+                if wait is None:
+                    raise
+                log.warning("%s not ready (%s): trying again in %d s", what, str(e)[:160], wait)
+                self.state("starting", f"{what} not ready yet: trying again")
+                time.sleep(wait)
+
+    def find_sound(self) -> None:
+        """Look for the sound devices again after the microphone failed (the PC slept, a headset was unplugged)."""
+        try:
+            self.pc.reopen(A.find_devices)
+        except Exception as e:
+            log.warning("Looking for the sound devices failed: %s", str(e)[:160])
+
     def run(self) -> None:
         try:
             self._run()
@@ -501,7 +521,8 @@ class Engine:
     def _run(self) -> None:
         self.hub.emit(type="mic", on=False)
         self.state("starting", "Waking up the brain")
-        self.brains["kumbha"] = brain = B.kumbha_brain(B.Memory())
+        memory = B.Memory()
+        self.brains["kumbha"] = brain = self._ready("The brain is", lambda: B.kumbha_brain(memory))
         if B.LOCAL_ONLY:  # one local brain answers everything (Gemini only for hard questions)
             log.info("LOCAL_ONLY: %s answers everything; %s starts switched off", brain.label, B.chat_name())
         try:  # the chat character: Gemini and his own memory file (switched on and off in the tray)
@@ -522,12 +543,22 @@ class Engine:
         self.tools = T.Tools(say=self.announce, notify=self.hub.emit, ask_password=self.ask_password,
                              ask_yes=self.ask_yes)
         self.state("starting", "Loading the ears")
-        stt = self.stt = A.WhisperModel(WHISPER, device="cuda", compute_type="float16")
+        stt = self.stt = self._ready("Speech recognition is", lambda: A.WhisperModel(WHISPER, device="cuda", compute_type="float16"))
         if A.TAMIL_EAR:
             self.tamil_ear = A.TamilEar()
             threading.Thread(target=self.tamil_ear.load, daemon=True).start()
         ear = self.ear = A.Listener()
-        ear.calibrate()
+
+        def mic() -> None:
+            try:
+                ear.calibrate()
+            except Exception:
+                self.find_sound()
+                raise
+        try:
+            self._ready("The microphone is", mic)
+        except Exception:  # standby keeps looking for it; the hotkey and typing work meanwhile
+            log.exception("No microphone yet")
         self.hub.emit(type="character", who="kumbha", name=NAME)
         self.hub.emit(type="ready", model=brain.label)
         log.info("Ready. %s to talk.", f'Say "Hey Kumbha" or press {HOTKEY}' if VOICE_WAKE else f"Press {HOTKEY}")
@@ -554,8 +585,14 @@ class Engine:
                 self.speaker.say(self.hello())
                 self.speaker.wait()
             self.hub.emit(type="mic", on=True)
-            with ear.session():  # one open mic for the whole conversation (closed again in standby)
-                self._conversation(stt, ear, typed)
+            try:
+                with ear.session():  # one open mic for the whole conversation (closed again in standby)
+                    self._conversation(stt, ear, typed)
+            except Exception:  # the microphone went away: standby finds it again
+                log.exception("The conversation stopped")
+                self.speaker.say("Sorry, I lost the microphone. Call me again in a moment.")
+                self.speaker.wait()
+                self.find_sound()
             self.hub.emit(type="mic", on=False)
             self.ending.clear()
             self.wake.clear()  # a second press during the goodbye mustn't wake him straight back up
@@ -564,27 +601,32 @@ class Engine:
 
     def _sleep(self, stt, ear: A.Listener) -> str | None:
         """Standby until the hotkey, typed text or (VOICE_WAKE) a spoken wake phrase. Returns what was said after
-        the wake phrase ("" for the phrase alone), or None when woken another way."""
-        global VOICE_WAKE
-        try:
-            if VOICE_WAKE:
+        the wake phrase ("" for the phrase alone), or None when woken another way. He may be in standby for days: when
+        the mic fails (the PC slept, a headset was unplugged) he looks for it again until it's back."""
+        failures = 0
+        while VOICE_WAKE and not self.wake.is_set():
+            try:
                 with ear.session():
                     while not self.wake.is_set():
                         audio = ear.listen(stop=self.wake, max_s=8.0)
                         if audio is None:
                             break
                         rest = A.wake_heard(stt, audio, chat=self.chat_ready())
+                        if failures:
+                            log.info("Listening for the wake phrase again")
+                            failures = 0
                         if rest is not None and self.from_pc(audio, f"Kumbha {rest}"):
                             continue
                         if rest is not None:
                             log.info("Woken by voice")
                             return rest
-            else:
-                self.wake.wait()
-        except Exception:  # e.g. the mic or CUDA failing: fall back to the hotkey for this run
-            log.exception("Listening for the wake phrase failed; the hotkey still works")
-            VOICE_WAKE = False
-            self.wake.wait()
+            except Exception:
+                failures += 1
+                if failures == 1:
+                    log.exception("Listening for the wake phrase failed: trying again (the hotkey works meanwhile)")
+                if not self.wake.wait(min(30, 3 * failures)):
+                    self.find_sound()
+        self.wake.wait()
         self.wake.clear()
         return None
 

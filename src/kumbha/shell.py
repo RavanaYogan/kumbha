@@ -285,10 +285,12 @@ class Island:
         if ev.get("type") != "state":
             return
         awake = ev.get("state") in self.AWAKE
+        hwnd = handle(self.window)
         if awake == self.shown:
+            if awake and hwnd:  # stay above windows that came on top meanwhile
+                u32.SetWindowPos(W.HWND(hwnd), W.HWND(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)
             return
         self.shown = awake
-        hwnd = handle(self.window)
         if not hwnd:
             return
         if awake:  # grow out of the top of the screen

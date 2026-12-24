@@ -46,6 +46,7 @@ FILLER_AFTER_S = 2.0  # say a short "let me think" if the answer takes longer th
 FILLERS = ["One moment.", "On it.", "Working on it.", "Just a second."]
 BARGE_IN_DB = 12  # how much louder than the playback echo the person must be to interrupt
 MIC_BUFFER_S = 30  # audio kept while nobody reads the mic (the oldest is dropped)
+MIC_SILENT_S = 4.0  # an open mic that sends nothing at all for this long is gone (the PC slept, it was unplugged)
 CARRY_S = 0.6  # audio before a barge-in that starts the next turn (the words that cut Kumbha off)
 SPEECH_FLOOR_DB = -48  # the mic must get at least this loud to count as talking, however quiet the room
 SPEECH_CEILING_DB = -24  # ...and never needs to get louder than this, however noisy the room (else it goes deaf)
@@ -314,6 +315,17 @@ def room_level(levels) -> float:
 
 # ---------- listening ----------
 
+class MicLost(RuntimeError):
+    """The microphone stopped sending sound (not silence: nothing at all)."""
+
+
+def find_devices() -> None:
+    """Look at the sound devices again: PortAudio lists them once, when the program starts. Every stream must be closed."""
+    sd.stop()
+    sd._terminate()
+    sd._initialize()
+
+
 class Listener:
     """The microphone.
 
@@ -356,14 +368,22 @@ class Listener:
         if self.stream is not None:
             yield
             return
-        self.stream = sd.InputStream(samplerate=SR, channels=1, blocksize=BLOCK, dtype="float32", callback=self._on_audio)
-        self.stream.start()
+        stream = sd.InputStream(samplerate=SR, channels=1, blocksize=BLOCK, dtype="float32", callback=self._on_audio)
+        try:
+            stream.start()
+        except Exception:
+            stream.close()
+            raise
+        self.stream = stream
         try:
             yield
         finally:
-            self.stream.stop()
-            self.stream.close()
             self.stream = None
+            try:
+                stream.stop()
+                stream.close()
+            except Exception as e:  # the device is gone already
+                log.debug("Closing the microphone: %s", e)
             self._drain()
             self.carry = []
             self.echo_db = -120.0
@@ -377,7 +397,9 @@ class Listener:
                     got.append(self.q.get(timeout=0.5))
                 except queue.Empty:
                     pass
-        levels = [db(c) for c in got[int(0.5 * SR / BLOCK):]] or [db(c) for c in got] or [-60.0]  # skip mic warm-up
+        if not got:
+            raise MicLost("the microphone sends nothing")
+        levels = [db(c) for c in got[int(0.5 * SR / BLOCK):]] or [db(c) for c in got]  # skip mic warm-up
         self.noise_db = room_level(levels)
         log.info("Room noise %.0f dBFS", self.noise_db)
 
@@ -397,6 +419,7 @@ class Listener:
         ring, voiced, quiet, n = [], 0, 0, 0
         idle = deque(maxlen=int(NOISE_WINDOW_S * SR / BLOCK))  # levels while nobody talks: the room, kept up to date
         deadline = time.monotonic() + wait_s if wait_s else None
+        came = time.monotonic()  # when the mic last sent anything
         with self.session():
             if self.carry:
                 buf, self.carry, self.last_start = self.carry, [], 0.0
@@ -410,7 +433,10 @@ class Listener:
                 try:
                     c = self.q.get(timeout=0.1)
                 except queue.Empty:
+                    if time.monotonic() - came > MIC_SILENT_S:
+                        raise MicLost("the microphone stopped sending sound") from None
                     continue
+                came = time.monotonic()
                 lv = db(c)
                 n += 1
                 if on_level and n % 3 == 0:  # ~10 updates/s for the UI

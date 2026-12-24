@@ -89,6 +89,7 @@ class PcSound:
         self.blocks: deque = deque()  # (end time, samples)
         self.lock = threading.Lock()
         self.ok = False
+        self.stream = None
         threading.Thread(target=self._open, name="pc-sound", daemon=True).start()
 
     def _open(self) -> None:
@@ -109,6 +110,14 @@ class PcSound:
             log.info("Listening to the PC's own sound on %s, to ignore it", d["name"])
         except Exception as e:
             log.warning("Couldn't open %s (%s): sound from the PC isn't told apart from you", d["name"], str(e)[:100])
+
+    def close(self) -> None:
+        self.ok = False
+        if self.stream is not None:
+            try:
+                self.stream.close()
+            except Exception as e:
+                log.debug("Closing the PC's sound: %s", e)
 
     def _add(self, data: np.ndarray, rate: int) -> None:
         x = data.mean(axis=1)
@@ -134,6 +143,16 @@ class PcCheck:
     def __init__(self) -> None:
         self.meter = SpeakerMeter() if ON else None
         self.sound = PcSound() if ON else None
+
+    def reopen(self, look_again) -> None:
+        """Close the loopback input, let look_again() refresh the sound devices, and open it again."""
+        if self.sound:
+            self.sound.close()
+        try:
+            look_again()
+        finally:
+            if self.sound:
+                self.sound = PcSound()
 
     def from_pc(self, audio: np.ndarray, end: float, heard: str, transcribe) -> bool:
         if not (self.sound and self.sound.ok and heard and audio is not None):
