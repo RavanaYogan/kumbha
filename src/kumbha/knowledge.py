@@ -127,9 +127,15 @@ def number_words(x: float) -> str:
     return f"{x:.4f}".rstrip("0").rstrip(".") if abs(x) >= 1e-4 else f"{x:.3g}"
 
 
+# A number written with thousands separators: 1,234,567 or the Indian 1,00,000. The commas between a function's
+# arguments stay: round(3.14159,2) is round(3.14159, 2), not 314159.
+GROUPED = re.compile(r"(?<![\d.,])\d{1,3}(?:(?:,\d{3})+|(?:,\d{2})+,\d{3})(?!\d)")
+
+
 def calculate(expression: str) -> dict:
     """Exact arithmetic on an expression like '0.18*2500', 'sqrt(144)' or '(100-32)*5/9'."""
-    expr = str(expression).strip().lower().replace("×", "*").replace("÷", "/").replace("^", "**").replace(",", "")
+    expr = str(expression).strip().lower().replace("×", "*").replace("÷", "/").replace("^", "**")
+    expr = GROUPED.sub(lambda m: m.group().replace(",", ""), expr)
     expr = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*of\s*", r"(\1/100)*", expr)  # 18% of 2500
     expr = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", expr)
     expr = re.sub(r"(?<=\d)\s*x\s*(?=\d)", "*", expr)

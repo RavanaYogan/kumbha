@@ -34,6 +34,22 @@ LOUD = 0.02  # speakers' peak (0..1) below this all through a turn: they weren't
 SAME_WORDS = 0.6  # share of the turn's words found, in order, in what the PC played
 
 
+def to_16k(x: np.ndarray, rate: int) -> np.ndarray:
+    """Mono audio at `rate` resampled to 16 kHz. Whole multiples (48 kHz) average each group of samples; other rates
+    (44.1 kHz: 44100 // 16000 = 2 made 22 kHz audio labelled 16 kHz) are smoothed, then interpolated."""
+    if rate == SR or len(x) == 0:
+        return x.astype(np.float32)
+    k = rate / SR
+    if k.is_integer():
+        k = int(k)
+        return x[: len(x) // k * k].reshape(-1, k).mean(axis=1).astype(np.float32)
+    w = round(k)
+    if w > 1:  # a short moving average keeps most of what's above 8 kHz from folding back into speech
+        x = np.convolve(x, np.ones(w) / w, mode="same")
+    n = int(len(x) / k)
+    return np.interp(np.arange(n) * k, np.arange(len(x)), x).astype(np.float32)
+
+
 def words(text: str) -> list[str]:
     """Lower-case words; every Kumbha/Kumbhakarna spelling counts as one word, so the names compare equal."""
     return ["kumbha" if w.startswith("kumbh") else w for w in re.sub(r"[^a-z0-9 ]", " ", text.lower()).split()]
@@ -83,13 +99,15 @@ class SpeakerMeter:
 
 
 class PcSound:
-    """Records what the speakers play, from the loopback input, into a 30 s ring (16 kHz mono, timed)."""
+    """Records what the speakers play, from the loopback input, into a 30 s ring (mono at the device's own rate,
+    timed); clip() gives it at 16 kHz."""
 
     def __init__(self) -> None:
         self.blocks: deque = deque()  # (end time, samples)
         self.lock = threading.Lock()
         self.ok = False
         self.stream = None
+        self.rate = SR
         threading.Thread(target=self._open, name="pc-sound", daemon=True).start()
 
     def _open(self) -> None:
@@ -102,9 +120,10 @@ class PcSound:
             return
         i, d = devices[0]
         rate, ch = int(d["default_samplerate"]), min(2, d["max_input_channels"])
+        self.rate = rate
         try:
             self.stream = sd.InputStream(device=i, samplerate=rate, channels=ch, dtype="float32",
-                                         callback=lambda data, n, t, s: self._add(data, rate))
+                                         callback=lambda data, n, t, s: self._add(data))
             self.stream.start()
             self.ok = True
             log.info("Listening to the PC's own sound on %s, to ignore it", d["name"])
@@ -119,21 +138,19 @@ class PcSound:
             except Exception as e:
                 log.debug("Closing the PC's sound: %s", e)
 
-    def _add(self, data: np.ndarray, rate: int) -> None:
-        x = data.mean(axis=1)
-        k = rate // SR
-        if k > 1:  # 48 kHz -> 16 kHz: speech needs nothing above 8 kHz
-            x = x[: len(x) // k * k].reshape(-1, k).mean(axis=1)
+    def _add(self, data: np.ndarray) -> None:
+        x = data.mean(axis=1).astype(np.float32)  # resampled only when a clip is asked for (clip), not every block
         now = time.monotonic()
         with self.lock:
-            self.blocks.append((now, x.astype(np.float32)))
+            self.blocks.append((now, x))
             while self.blocks and now - self.blocks[0][0] > KEEP_S:
                 self.blocks.popleft()
 
     def clip(self, start: float, end: float) -> np.ndarray | None:
+        """What the speakers played from `start` to `end` (monotonic times), at 16 kHz."""
         with self.lock:
             got = [x for t, x in self.blocks if start <= t <= end + 0.3]
-        return np.concatenate(got) if got else None
+        return to_16k(np.concatenate(got), self.rate) if got else None
 
 
 class PcCheck:

@@ -56,6 +56,11 @@ ECHO_TAIL_S = 1.0  # a turn that starts later than this after Kumbha stopped tal
 ECHO_WINDOW_S = 6.0  # for this long after Kumbha spoke, a transcript that matches his words is his own echo
 BYE_NO_SPEECH, BYE_LOGPROB = 0.1, -0.4  # "bye" this clear was said, not invented from noise
 NO_SPEECH = 0.6  # Whisper's no-speech probability above which a turn is noise, not words
+# One pass at temperature 0: by default Whisper decodes a doubtful clip again at higher temperatures, up to six
+# times, and those are the clips thrown away as noise anyway. Each turn is one short clip, no earlier text to lean on.
+# On the 40 saved turns (27 Dec 2026): 37% faster, 2 mumbles worded differently. without_timestamps=True was left
+# out: it changed 11 of the 40 ("What do you know?" -> "Put it in there.", "205" -> "2 0 5").
+DECODE = {"temperature": 0.0, "condition_on_previous_text": False}
 # The Tamil ear: medium.en only knows English (Tamil comes out as "Volume Konjam Kami Pannu"), so during a
 # conversation a multilingual Whisper checks each turn's language and writes Tamil speech in Tamil script.
 # Tested 19 Dec 2026 on 16 Tamil clips and 40 of the owner's English ones: at 0.7, 11 Tamil found, no English taken
@@ -110,6 +115,21 @@ def is_goodbye(text: str) -> bool:
     while len(parts) > 1 and ONLY_POLITE.match(parts[-1]):  # "Go to sleep. Thanks."
         parts.pop()
     return len(parts) > 1 and bool(SLEEP_WORDS.match(parts[-1]))
+
+
+# Said over him to make him stop: the barge-in already stopped him, so these words alone aren't a question.
+STOP_WORDS = {"stop", "wait", "enough", "quiet", "shush", "shh", "shut", "hold", "hang", "cancel", "nevermind",
+              "niruthu", "nirutthu", "niruthunga", "nirutthunga", "podhum", "pothum", "podum",
+              "நிறுத்து", "நிறுத்துங்க", "போதும்", "சும்மா"}
+STOP_FILLER = {"ok", "okay", "no", "hey", "please", "it", "that", "now", "just", "be", "up", "on", "a", "one", "second",
+               "sec", "minute", "sorry", "da", "pa", "இரு", "இருங்க"}
+
+
+def only_stop(text: str) -> bool:
+    """"Stop", "wait, wait", "okay Kumbha, enough", "podhum": nothing but words that tell him to stop talking."""
+    t = re.sub(KUMBHA_HEARD, " ", plain(text).replace("never mind", "nevermind"))  # plain() is lower case
+    said = [w for w in t.split() if w != chat_name().lower()]
+    return 0 < len(said) <= 6 and all(w in STOP_WORDS or w in STOP_FILLER for w in said) and any(w in STOP_WORDS for w in said)
 
 
 def goodbye() -> str:
@@ -225,7 +245,8 @@ def wake_heard(stt: WhisperModel, audio: np.ndarray, chat: bool | None = None) -
     names as hotwords Whisper writes "Kumbha" for a cough or a mumble, so the name itself must be clearly heard
     (its word probability), and the clip must sound like speech."""
     hot = hotwords(chat)
-    segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot, word_timestamps=True)[0])
+    segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot, word_timestamps=True,
+                           **DECODE)[0])
     text = " ".join(s.text for s in segs).strip()
     rest = wake_rest(text)
     if rest is None or not segs:
@@ -245,7 +266,7 @@ def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bo
     chat: the chat character can be switched to (the tray's Ravana switch), so his name is a hotword too.
     answer: he has just asked a yes-or-no question, so a clear "okay" is an answer."""
     hot = hotwords(chat)
-    segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot)[0])
+    segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot, **DECODE)[0])
     text = " ".join(s.text for s in segs).strip()
     if not segs:
         return ""
@@ -282,7 +303,7 @@ class TamilEar:
         ta = dict(probs).get("ta", 0.0)
         if ta < TAMIL_SURE:
             return None
-        segs = list(self.model.transcribe(audio, language="ta", beam_size=5, vad_filter=True)[0])
+        segs = list(self.model.transcribe(audio, language="ta", beam_size=5, vad_filter=True, **DECODE)[0])
         if not segs or max(s.no_speech_prob for s in segs) > NO_SPEECH or min(s.avg_logprob for s in segs) < -1.2:
             return None
         text = " ".join(s.text for s in segs).strip()

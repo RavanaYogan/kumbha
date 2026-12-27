@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pystray
@@ -36,6 +37,7 @@ ISLAND_TOP = int(os.getenv("ISLAND_TOP", "10") or 10)  # logical pixels from the
 ISLAND_ANIM_S = 0.32  # how long the island takes to change shape
 ISLAND_TUCKED = (64, 20)  # the size it grows from and folds back into, at the top (logical px)
 WIDGET_SIZE = (340, 504)  # logical pixels
+WIDGET_REOPEN_S = 0.4  # a tray click this soon after the widget hid is the click that hid it (by taking the focus)
 COLORS = {"on": (245, 245, 245), "kumbha": (255, 59, 59), "chat": (43, 140, 255), "off": (120, 120, 126)}
 
 u32 = ctypes.windll.user32 if os.name == "nt" else None
@@ -324,6 +326,7 @@ class Widget:
                                             resizable=False, easy_drag=False, transparent=True, shadow=False)
         self.window.events.loaded += self._loaded
         self.visible = False
+        self.hidden_at = 0.0  # monotonic time it last hid
 
     def _loaded(self) -> None:  # pywebview shows a transparent window when its page loads
         h = handle(self.window)
@@ -336,7 +339,12 @@ class Widget:
             u32.ShowWindow(W.HWND(h), SW_HIDE)
 
     def toggle(self) -> None:
-        self.hide() if self.visible else self.show()
+        """The tray icon's click. Clicking the icon takes the focus from the open widget first, so its blur has
+        already hidden it: that same click must not show it again."""
+        if self.visible:
+            self.hide()
+        elif time.monotonic() - self.hidden_at > WIDGET_REOPEN_S:
+            self.show()
 
     def show(self) -> None:
         h = dress(self.window)
@@ -352,6 +360,8 @@ class Widget:
         h = handle(self.window)
         if h:
             u32.ShowWindow(W.HWND(h), SW_HIDE)
+        if self.visible:
+            self.hidden_at = time.monotonic()
         self.visible = False
 
 
