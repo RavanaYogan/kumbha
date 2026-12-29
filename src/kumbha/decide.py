@@ -24,7 +24,7 @@ RISKY_WORDS = re.compile(r"\b(delet\w*|remov\w*|uninstall\w*|format\w*|erase\w*|
 ACTION_RISK = {
     "phone_call": 3,  # rings someone else's phone
     "save_contact": 1,
-    "power": 4,
+    "power": 4,  # shut down, restart, sign out; cancelling one is 0 (see risk)
     "lock_pc": 1,
     "set_volume": 0, "set_brightness": 0, "media": 0, "screenshot": 0, "look_at_screen": 0, "system_status": 0,
     "open_app": 0, "open_website": 0, "web_search": 0, "set_timer": 0, "cancel_timers": 1,
@@ -39,6 +39,8 @@ def risk(name: str, args: dict) -> int:
     this list doesn't know (a future file or terminal tool) starts at 2, and a risky word in it makes it ask."""
     if name == "window":
         return WINDOW_RISK.get(args.get("action", ""), ASK_AT)
+    if name == "power" and args.get("action") == "cancel":  # stopping a shutdown runs at once: asking first (and
+        return 0  # silence meaning no) let the 15 s shutdown go ahead while you were cancelling it
     if name in ACTION_RISK:
         return ACTION_RISK[name]
     text = " ".join(str(v) for v in args.values())

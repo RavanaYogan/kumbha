@@ -58,7 +58,7 @@ from kumbha import playback
 from kumbha import tamil
 from kumbha import tools as T
 from kumbha import voices as V
-from kumbha.log import setup_logging
+from kumbha.log import LOG_FILE, catch_crashes, setup_logging
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +68,9 @@ ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}  # Host header check 
 ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
 TOKEN = secrets.token_urlsafe(32)  # new every run; only the card's own page gets it
 TOKEN_SLOT = b"__KUMBHA_TOKEN__"  # placeholder in index.html
-API = {"/api/text", "/api/wake", "/api/stop", "/api/password", "/api/settings", "/api/quit", "/api/update"}
+QUERY = re.compile(r"\?[^\s\"]*")  # a URL's query string in a logged request line
+API = {"/api/text", "/api/wake", "/api/stop", "/api/password", "/api/settings", "/api/quit", "/api/update",
+       "/api/restart"}
 PAGES = {"/": "index.html", "/island": "island.html", "/widget": "widget.html"}  # served with this run's token
 MAX_BODY, MAX_TEXT, MAX_CODE = 16 * 1024, 2000, 128  # bytes; characters
 DRAIN_MAX = 64 * 1024  # a refused request's body is read and dropped up to this size, so the refusal arrives cleanly
@@ -95,6 +97,8 @@ WHISPER = os.getenv("WHISPER_MODEL", "medium.en")  # best on the owner's accent 
 PASSWORD = os.getenv("KUMBHA_PASSWORD", "").strip()  # for shutdown/restart/sign-out; never logged, stored or sent to the model
 PASSWORD_WAIT_S = 30  # how long Kumbha waits for the password to be typed
 CONFIRM_WAIT_S = 8  # how long Kumbha waits for a yes or no before a risky action
+RESTART_WAITS = (10, 30, 60, 120, 300)  # seconds before the engine starts again after its 1st, 2nd... crash in a row
+RESTART_RESET_S = 600  # a run that lasted this long wasn't a crash in a row: the next pause is the first one again
 
 
 def voice_server_up() -> bool:
@@ -216,6 +220,7 @@ class Engine:
         self.ending = threading.Event()  # the hotkey was pressed while awake: say goodbye and go to standby
         self.on = threading.Event()  # Kumbha switched on in the tray (the hotkey and the wake word work)
         self.on.set()
+        self.restart_now = threading.Event()  # the widget's Restart button, after a crash
         self.ravana_on = not B.LOCAL_ONLY  # the chat character may be switched to (the tray's Ravana switch)
         self.phase = "starting"
         self.base = ("starting", "")  # the last state that isn't "speaking", with its detail
@@ -301,9 +306,9 @@ class Engine:
         if on:
             self.on.set()
             return
-        self.on.clear()
+        self.on.clear()  # (not through hotkey(): it ignores the key while he's off, so nothing was cut)
         if not self.resting():
-            self.hotkey()  # ends the conversation with a goodbye
+            self.end_conversation()  # stop talking, one goodbye, then off
         self.wake.set()  # stops listening for the wake word
 
     def set_ravana(self, on: bool) -> None:
@@ -363,6 +368,10 @@ class Engine:
         if self.resting() or self.asking:
             self.wake.set()
             return
+        self.end_conversation()
+
+    def end_conversation(self) -> None:
+        """Cut him off and end the conversation: _conversation says one goodbye (bye) and he goes to standby."""
         self.ending.set()
         if self.speaker:  # stop whatever he's saying or about to say
             self.cut.set()
@@ -427,7 +436,7 @@ class Engine:
         """The turn came out of the PC's speakers (a video, a call, a voice sample, his own voice): not the owner."""
         def transcribe(played):
             segs = self.stt.transcribe(played, language="en", beam_size=1, vad_filter=True,
-                                       hotwords=A.hotwords(self.chat_ready()))[0]
+                                       hotwords=A.hotwords(self.chat_ready()), **A.DECODE)[0]
             return " ".join(seg.text for seg in segs).strip()
         try:
             if self.pc.from_pc(audio, self.ear.last_end, heard, transcribe):
@@ -509,45 +518,79 @@ class Engine:
             log.warning("Looking for the sound devices failed: %s", str(e)[:160])
 
     def run(self) -> None:
-        try:
-            self._run()
-        except SystemExit as e:  # Brain exits when no API key is set
-            log.error("%s", e)
-            self.state("error", str(e))
-        except Exception as e:
-            log.exception("Assistant loop crashed")
-            self.state("error", f"{type(e).__name__}: {e}")
+        """The assistant loop. When it crashes, or a part isn't ready even after _ready's minute (Ollama, the GPU),
+        it starts again after a pause that grows each time, so the tray never sits there with a hotkey that does
+        nothing. The widget's Restart button (restart) skips the pause."""
+        failures = 0
+        while True:
+            began = time.monotonic()
+            try:
+                self._run()
+                return
+            except (Exception, SystemExit) as e:  # SystemExit: LOCAL_ONLY without Ollama, or no API key
+                if isinstance(e, SystemExit):
+                    log.error("%s", e)
+                else:
+                    log.exception("Assistant loop crashed")
+                failures = 1 if time.monotonic() - began > RESTART_RESET_S else failures + 1
+                wait = RESTART_WAITS[min(failures, len(RESTART_WAITS)) - 1]
+                self.state("error", f"{type(e).__name__}: {e}"[:200] + f" (starting again in {wait} s)")
+            log.info("Starting the engine again in %d s (failure %d)", wait, failures)
+            if self.restart_now.wait(wait):
+                log.info("Restart asked for in the widget")
+            self.restart_now.clear()
+
+    def restart(self) -> None:
+        """The widget's Restart button: after a crash, start again now instead of after the pause."""
+        if self.phase == "error":
+            self.restart_now.set()
 
     def _run(self) -> None:
+        """Start-up, then the loop. After a crash only what isn't loaded yet is loaded: the voice and the tools run
+        threads of their own and the ears hold GPU memory, so those are kept."""
         self.hub.emit(type="mic", on=False)
-        self.state("starting", "Waking up the brain")
-        memory = B.Memory()
-        self.brains["kumbha"] = brain = self._ready("The brain is", lambda: B.kumbha_brain(memory))
-        if B.LOCAL_ONLY:  # one local brain answers everything (Gemini only for hard questions)
-            log.info("LOCAL_ONLY: %s answers everything; %s starts switched off", brain.label, B.chat_name())
-        try:  # the chat character: Gemini and his own memory file (switched on and off in the tray)
-            self.brains["chat"] = B.chat_brain(B.Memory(B.CHAT_DB_FILE, who=B.chat_name()), self.chat_language)
-        except RuntimeError as e:
-            log.warning("Chat character unavailable: %s", e)
-        self.state("starting", "Loading the voice")
-        voice = V.make_voice()
-        self.voices = {"kumbha": voice, "chat": V.make_chat_voice(voice)}
-        if isinstance(voice, V.ParlerVoice):
-            voice.prepare(A.FILLERS + ["Okay, I won't.", "I'll leave it, then.", "Alright, talk to you later."])
-        if voice.name == "clone" and not ensure_voice_server():
-            self.state("starting", "Voice server failed - text replies only")
-        self.speaker = A.Speaker(voice, on_speaking=lambda: self.state("speaking"),
-                                 on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay),
-                                 on_line=lambda text, start, length: self.hub.emit(
-                                     type="line", text=tamil.to_tanglish(text), start=start, length=length))
-        self.tools = T.Tools(say=self.announce, notify=self.hub.emit, ask_password=self.ask_password,
-                             ask_yes=self.ask_yes)
-        self.state("starting", "Loading the ears")
-        stt = self.stt = self._ready("Speech recognition is", lambda: A.WhisperModel(WHISPER, device="cuda", compute_type="float16"))
-        if A.TAMIL_EAR:
-            self.tamil_ear = A.TamilEar()
-            threading.Thread(target=self.tamil_ear.load, daemon=True).start()
-        ear = self.ear = A.Listener()
+        self.wake.clear()
+        self.ending.clear()
+        self.asking = False
+        if "kumbha" not in self.brains:
+            self.state("starting", "Waking up the brain")
+            memory = B.Memory()
+            self.brains["kumbha"] = brain = self._ready("The brain is", lambda: B.kumbha_brain(memory))
+            if B.LOCAL_ONLY:  # one local brain answers everything (Gemini only for hard questions)
+                log.info("LOCAL_ONLY: %s answers everything; %s starts switched off", brain.label, B.chat_name())
+            try:  # the chat character: Gemini and his own memory file (switched on and off in the tray)
+                self.brains["chat"] = B.chat_brain(B.Memory(B.CHAT_DB_FILE, who=B.chat_name()), self.chat_language)
+            except RuntimeError as e:
+                log.warning("Chat character unavailable: %s", e)
+        brain = self.brains["kumbha"]
+        if self.speaker is None:
+            self.state("starting", "Loading the voice")
+            voice = V.make_voice()
+            self.voices = {"kumbha": voice, "chat": V.make_chat_voice(voice)}
+            if isinstance(voice, V.ParlerVoice):
+                voice.prepare(A.FILLERS + ["Okay, I won't.", "I'll leave it, then.", "Alright, talk to you later."])
+            if voice.name == "clone" and not ensure_voice_server():
+                self.state("starting", "Voice server failed - text replies only")
+            self.speaker = A.Speaker(voice, on_speaking=lambda: self.state("speaking"),
+                                     on_audio=lambda frames, dt, delay: self.hub.emit(type="mouth", frames=frames, dt=dt, delay=delay),
+                                     on_line=lambda text, start, length: self.hub.emit(
+                                         type="line", text=tamil.to_tanglish(text), start=start, length=length))
+        else:  # starting again: nothing left half said
+            self.speaker.stop()
+        self.who = "kumbha"
+        self.speaker.use(self.voices["kumbha"])
+        if self.tools is None:
+            self.tools = T.Tools(say=self.announce, notify=self.hub.emit, ask_password=self.ask_password,
+                                 ask_yes=self.ask_yes)
+        if self.stt is None:
+            self.state("starting", "Loading the ears")
+            self.stt = self._ready("Speech recognition is", lambda: A.WhisperModel(WHISPER, device="cuda", compute_type="float16"))
+            if A.TAMIL_EAR:
+                self.tamil_ear = A.TamilEar()
+                threading.Thread(target=self.tamil_ear.load, daemon=True).start()
+        stt = self.stt
+        ear = self.ear = self.ear or A.Listener()
+        ear.hold.clear()
 
         def mic() -> None:
             try:
@@ -671,6 +714,9 @@ class Engine:
                         log.info("Ignored my own voice: %r", text)
                         text = ""
                     if text and self.from_pc(audio, text):  # a video, a call or a sample playing on the PC
+                        text = ""
+                    if text and not ear.last_start and A.only_stop(text):  # "stop" said over him: he has stopped
+                        log.info("Stopped by %r: listening again", text)
                         text = ""
                     if not text or self.ending.is_set():  # nothing said, or the hotkey pressed while he worked it out
                         text = None
@@ -851,8 +897,8 @@ def token_ok(given: str | None) -> bool:
 
 def make_handler(hub: Hub, engine: Engine, controls: "Controls"):
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, fmt, *args) -> None:
-            log.debug("HTTP %s", fmt % args)
+        def log_message(self, fmt, *args) -> None:  # the query string is left out: /events?token=… carries the token
+            log.debug("HTTP %s", QUERY.sub("", fmt % args))
 
         def _send(self, code: int, body: bytes = b"", ctype: str = "text/plain", headers: dict | None = None) -> None:
             self.send_response(code)
@@ -986,6 +1032,8 @@ def make_handler(hub: Hub, engine: Engine, controls: "Controls"):
                 controls.update(body["action"])
             elif path == "/api/wake":
                 engine.hotkey()
+            elif path == "/api/restart":  # the widget's Restart button, shown after the engine crashed
+                engine.restart()
             else:
                 engine.interrupt()
             self._send(204)
@@ -999,7 +1047,7 @@ class Controls:
 
     KEYS = ("kumbha", "subtitles", "ravana", "english", "autostart")
     LABEL = {"off": "Off", "starting": "Starting up", "waking": "Awake", "listening": "Listening", "thinking": "Thinking",
-             "speaking": "Speaking", "error": "Something went wrong (see the log)"}
+             "speaking": "Speaking", "error": "Stopped by an error: starting again soon"}
 
     def __init__(self, hub: Hub, engine: Engine) -> None:
         from kumbha import shell
@@ -1079,7 +1127,7 @@ class Controls:
         return {"kumbha": self.values["kumbha"], "subtitles": self.values["subtitles"], "ravana": self.values["ravana"],
                 "english": self.values["english"], "ravana_possible": self.ravana_possible(), "autostart": self.get("autostart"), "hotkey": pretty_key(HOTKEY),
                 "chat_name": B.chat_name(), "status": text, "parts": self.engine.health(), "version": f"Kumbha {VERSION}",
-                "update": self.updater.info()}
+                "update": self.updater.info(), "engine_error": self.engine.phase == "error"}
 
     def update(self, action: str) -> None:
         """'check': look for a newer release now. 'install': quit and let the downloaded installer update and restart
@@ -1169,6 +1217,29 @@ def main() -> None:
         if getattr(sys, name) is None:
             setattr(sys, name, open(os.devnull, "w"))
     setup_logging()
+    catch_crashes()
+    try:
+        run_app(a)
+    except Exception as e:
+        log.critical("Kumbha stopped: %s", e, exc_info=True)
+        tell_failure(e)
+        raise SystemExit(1) from e
+
+
+def tell_failure(e: BaseException) -> None:
+    """Kumbha couldn't start, or the window loop died: say so in a message box, since under pythonw (the Startup
+    shortcut) nobody sees a console."""
+    if os.name != "nt" or ctypes.windll.kernel32.GetConsoleWindow():
+        return
+    try:
+        ctypes.windll.user32.MessageBoxW(None, f"Kumbha stopped because of an error:\n\n{type(e).__name__}: "
+                                               f"{str(e)[:300]}\n\nThe details are in {LOG_FILE}", "Kumbha",
+                                         0x10 | 0x40000)  # MB_ICONERROR | MB_TOPMOST
+    except Exception:
+        log.exception("Couldn't show the error message")
+
+
+def run_app(a: argparse.Namespace) -> None:
     url = f"http://{HOST}:{PORT}"
     island = not a.card and not a.no_window and UI_MODE != "card" and os.name == "nt"
     if already_running():
