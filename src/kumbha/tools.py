@@ -204,9 +204,28 @@ def windows(include_card: bool = False) -> list[tuple[int, str, str]]:
     return found
 
 
-def find_window(app: str | None) -> tuple[int, str, str] | None:
-    """The window of `app` (by title or program name), or the front-most window when no app is named."""
-    wins = windows()
+def window_pid(h: int) -> int:
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+    return pid.value
+
+
+def own_pids() -> set[int]:
+    """Kumbha's process and the programs he runs inside (a terminal, VS Code): closing one of their windows closes
+    him too ("close Terminal" once closed the terminal he was running in). Explorer is left out: closing a folder
+    window doesn't end the Explorer process, so it can't take him with it."""
+    pids = {os.getpid()}
+    try:
+        pids |= {p.pid for p in psutil.Process().parents() if p.name().lower() != "explorer.exe"}
+    except psutil.Error:
+        pass
+    return pids
+
+
+def find_window(app: str | None, avoid: set[int] | None = None) -> tuple[int, str, str] | None:
+    """The window of `app` (by title or program name), or the front-most window when no app is named. Windows of
+    the processes in `avoid` are skipped."""
+    wins = [w for w in windows() if window_pid(w[0]) not in avoid] if avoid else windows()
     if not app:
         return wins[0] if wins else None
     q = app.lower().strip()
@@ -592,6 +611,15 @@ class Tools:
             keyboard.send("windows+d")
             return done("Showed the desktop")
         hit = find_window(app)
+        if hit and action == "close" and window_pid(hit[0]) in (mine := own_pids()):
+            # Never close the window Kumbha runs in: another window of that app if one is open, else refuse.
+            # With no app named ("close this window") nothing else is picked: that could close the wrong window.
+            other = find_window(app, avoid=mine) if app else None
+            if not other:
+                log.warning("Not closing %r: Kumbha runs in it", hit[1])
+                return failed(f"{short(hit[1])} is the window I'm running in: closing it would switch me off. "
+                              "Tell the person to use Quit in the tray if they want me off. Don't retry.")
+            hit = other
         if not hit:
             return failed(f"No open window for {app}." if app else "No other window is open.")
         h, title, _ = hit
