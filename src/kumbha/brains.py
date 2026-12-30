@@ -38,7 +38,6 @@ from google.genai import types
 from kumbha import ROOT
 from kumbha.knowledge import PURE as ANSWERS
 from kumbha.knowledge import fix_weekdays, parse_day
-from kumbha.tamil import has_tamil
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")  # fastembed downloads via huggingface_hub
 load_dotenv(ROOT / ".env")
@@ -101,20 +100,6 @@ LOCAL_ONLY = os.getenv("LOCAL_ONLY", "0").strip().lower() in ("1", "true", "yes"
 GEMINI_HARD = os.getenv("GEMINI_HARD", "on").strip().lower() not in ("0", "off", "no", "false")
 HARD_MIN_WORDS = int(os.getenv("HARD_MIN_WORDS", "6") or 6)  # a "why"/"how does" question this long goes to Gemini
 HARD_GEMINI_MODELS = "gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite"
-# Kumbha in Tanglish: when the person speaks Tamil, the local model still decides and acts (it understands Tamil
-# script well), but it was trained to reply in English and ignores "reply in Tanglish". So its short reply is
-# rewritten by Gemini (thinking off, ~1 s); if Gemini can't, the English reply stands. KUMBHA_TANGLISH=off: always English.
-KUMBHA_TANGLISH = os.getenv("KUMBHA_TANGLISH", "on").strip().lower() not in ("0", "off", "no", "false")
-TANGLISH_GEMINI_MODELS = "gemini-3.1-flash-lite,gemini-2.5-flash-lite,gemini-flash-lite-latest"
-TANGLISH_TIMEOUT_MS = 10_000  # the API refuses anything shorter
-TANGLISH_REWRITE = ("Rewrite what the voice assistant Kumbha is about to say, in Tanglish, the way people talk in Chennai. "
-                    "Every Tamil word in Tamil script; only English words (apps, numbers, tech words, names) in English "
-                    "letters. Never write Tamil words in English letters. Keep every sentence and the meaning, names and "
-                    "numbers; keep it as short. Say \"Master\" only if the English does. Plain text only, nothing else.\n"
-                    "Examples:\nSpotify is open. -> Spotify open பண்ணிட்டேன்.\n"
-                    "Turned the volume down, Master. -> Volume குறைச்சிட்டேன், Master.\n"
-                    "I'm Kumbhakarna, your assistant. -> நான் Kumbhakarna, உங்க assistant.\n"
-                    "Why did the computer sneeze? It had a virus. -> Computer ஏன் தும்மிச்சு தெரியுமா? அதுக்கு virus வந்துடுச்சு.")
 HARD_TIMEOUT_MS = 60_000  # no answer from Gemini in this time: the local model answers
 HARD_THINKING = int(os.getenv("HARD_THINKING", "512") or 0)  # thinking tokens for a hard question (-1: Gemini decides, slow)
 GEMINI_WAIT_S = float(os.getenv("GEMINI_WAIT_S", "12") or 12)  # Gemini silent this long: the next model takes over
@@ -777,34 +762,6 @@ class GeminiBrain(Brain):
                 yield "text", " "  # keep the next round's words apart from the last
 
 
-class TanglishWriter:
-    """Rewrites a short English reply in Tanglish (Tamil words in Tamil script) with Gemini, for Kumbha's voice."""
-
-    def __init__(self) -> None:
-        key = os.getenv("GEMINI_API_KEY", "").strip() or os.getenv("CHAT_GEMINI_API_KEY", "").strip()
-        if not key:
-            raise RuntimeError("no Gemini key")
-        self.client = genai.Client(api_key=key, http_options=types.HttpOptions(api_version="v1beta", timeout=TANGLISH_TIMEOUT_MS))
-        self.models = model_chain(os.getenv("TANGLISH_GEMINI_MODELS") or TANGLISH_GEMINI_MODELS)
-        self.resting: dict[str, float] = {}
-
-    def write(self, english: str) -> str | None:
-        cfg = types.GenerateContentConfig(system_instruction=TANGLISH_REWRITE, temperature=0.3, max_output_tokens=400,
-                                          thinking_config=types.ThinkingConfig(thinking_budget=0))
-        for model in self.models:
-            if self.resting.get(model, 0) > time.monotonic():
-                continue
-            try:
-                out = (self.client.models.generate_content(model=model, contents=english, config=cfg).text or "").strip()
-                if out:
-                    return out
-            except Exception as e:  # quota, no internet, timeout: the next model, then English
-                if getattr(e, "code", None) == 429:
-                    self.resting[model] = time.monotonic() + QUOTA_REST_S
-                log.warning("Tanglish rewrite with %s failed: %s", model, str(e)[:120])
-        return None
-
-
 class OllamaBrain(Brain):
     """A local model through Ollama's chat API (offline, free). Tool calls come back as JSON, no streaming
     needed: command replies are one sentence. The model stays loaded for OLLAMA_KEEP between commands."""
@@ -820,7 +777,6 @@ class OllamaBrain(Brain):
         self.last_calls: list[tuple[str, dict]] = []  # the computer actions of the last request
         self.helper: GeminiBrain | None = None  # answers hard questions (GEMINI_HARD); see use_gemini_for_hard()
         self.last_hard = False  # the last request went to the helper: its follow-ups go there too
-        self.tanglish: TanglishWriter | None = None  # rewrites replies to Tamil requests (see use_tanglish)
         self.label = f"{model} (local)"
         # reasoning models (and the fine-tuned qwen3, named "<something>-qwen"): answer straight away
         base = model.split(":")[0]
@@ -908,21 +864,6 @@ class OllamaBrain(Brain):
         return False
 
     def stream(self, user_text: str, declarations=None, run_tool=None):
-        """A Tamil request (Tamil script, from the Tamil ear) gets its reply in Tanglish: the actions still run as
-        they come, the words are held back until the end and rewritten."""
-        if not (self.tanglish and has_tamil(user_text)):
-            yield from self._stream(user_text, declarations, run_tool)
-            return
-        english = []
-        for kind, piece in self._stream(user_text, declarations, run_tool):
-            if kind == "text":
-                english.append(piece)
-            else:
-                yield kind, piece
-        english = "".join(english).strip()
-        yield "text", (self.tanglish.write(english) if english else None) or english
-
-    def _stream(self, user_text: str, declarations=None, run_tool=None):
         hard = bool(self.helper) and hard_question(user_text, self.last_hard)
         self.last_hard = hard
         if hard and self.helper.available():
@@ -1062,17 +1003,6 @@ def use_gemini_for_hard(brain: OllamaBrain) -> None:
     log.info("Hard questions (long why, explain) go to Gemini; the local model answers if it can't")
 
 
-def use_tanglish(brain: OllamaBrain) -> None:
-    """Replies to Tamil requests in Tanglish (KUMBHA_TANGLISH), when there's a Gemini key to rewrite them."""
-    if not KUMBHA_TANGLISH:
-        return
-    try:
-        brain.tanglish = TanglishWriter()
-        log.info("Tamil requests get Tanglish replies (rewritten by Gemini)")
-    except RuntimeError:
-        log.info("Replies stay in English: no Gemini key to rewrite them in Tanglish")
-
-
 def local_brain(memory: Memory) -> Brain:
     """The one brain of LOCAL_ONLY mode: the local model does commands, questions, lookups and conversation."""
     url, model = os.getenv("OLLAMA_URL", OLLAMA_URL).strip() or OLLAMA_URL, os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).strip() or OLLAMA_MODEL
@@ -1080,7 +1010,6 @@ def local_brain(memory: Memory) -> Brain:
     brain.recall_chats = False  # saved facts only; the recent exchanges come in through the history note
     brain.solo = True
     use_gemini_for_hard(brain)
-    use_tanglish(brain)
     return brain
 
 
@@ -1097,7 +1026,6 @@ def kumbha_brain(memory: Memory) -> Brain:
         brain = OllamaBrain(memory, PERSONA, 0.4, url, model)
         brain.recall_chats = False  # commands: saved facts only; old chat replies get copied by a small model
         use_gemini_for_hard(brain)
-        use_tanglish(brain)
         return brain
     if want == "auto":
         log.info("Kumbha runs on Gemini (install Ollama and pull %s to go offline)", model)

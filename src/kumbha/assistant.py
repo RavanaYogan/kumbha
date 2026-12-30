@@ -61,13 +61,6 @@ NO_SPEECH = 0.6  # Whisper's no-speech probability above which a turn is noise, 
 # On the 40 saved turns (27 Dec 2026): 37% faster, 2 mumbles worded differently. without_timestamps=True was left
 # out: it changed 11 of the 40 ("What do you know?" -> "Put it in there.", "205" -> "2 0 5").
 DECODE = {"temperature": 0.0, "condition_on_previous_text": False}
-# The Tamil ear: medium.en only knows English (Tamil comes out as "Volume Konjam Kami Pannu"), so during a
-# conversation a multilingual Whisper checks each turn's language and writes Tamil speech in Tamil script.
-# Tested 19 Dec 2026 on 16 Tamil clips and 40 of the owner's English ones: at 0.7, 11 Tamil found, no English taken
-# for Tamil (English went up to 0.64). Short ones ("நீ யாரு?") get missed and stay English. ~0.2 s a turn, ~1 GB on the GPU.
-TAMIL_EAR = os.getenv("TAMIL_EAR", "on").strip().lower() not in ("0", "off", "no", "false")
-TAMIL_WHISPER = os.getenv("TAMIL_WHISPER", "large-v3-turbo").strip() or "large-v3-turbo"
-TAMIL_SURE = 0.7  # how sure the language check must be that it's Tamil
 HALLUCINATIONS = {"you", "thank you", "thanks", "thank you for watching", "thanks for watching", "bye", "okay", "so",
                   "subtitles by the amara org community", "please subscribe", "the end", "hmm", "mm", "uh", "um"}
 WORDS = re.compile(r"[^a-z0-9'\u0b80-\u0bff ]+")  # what isn't an English or Tamil word
@@ -280,35 +273,6 @@ def transcribe(stt: WhisperModel, audio: np.ndarray, keep: bool = True, chat: bo
         log.info("Ignored as noise: %r", text)
         return ""
     return text
-
-
-class TamilEar:
-    """A multilingual Whisper that hears Tamil (in Tamil script). Loaded in the background (load())."""
-
-    def __init__(self) -> None:
-        self.model: WhisperModel | None = None
-
-    def load(self) -> None:
-        try:
-            self.model = WhisperModel(TAMIL_WHISPER, device="cuda", compute_type="int8_float16")
-            log.info("Tamil ear ready (%s)", TAMIL_WHISPER)
-        except Exception:
-            log.exception("The Tamil ear couldn't load: English only")
-
-    def hear(self, audio: np.ndarray) -> str | None:
-        """The words in Tamil script when the turn was spoken in Tamil, else None (the English ear takes it)."""
-        if self.model is None:
-            return None
-        _, _, probs = self.model.detect_language(audio)
-        ta = dict(probs).get("ta", 0.0)
-        if ta < TAMIL_SURE:
-            return None
-        segs = list(self.model.transcribe(audio, language="ta", beam_size=5, vad_filter=True, **DECODE)[0])
-        if not segs or max(s.no_speech_prob for s in segs) > NO_SPEECH or min(s.avg_logprob for s in segs) < -1.2:
-            return None
-        text = " ".join(s.text for s in segs).strip()
-        log.info("Heard Tamil (%.2f): %s", ta, to_tanglish(text))
-        return text or None
 
 
 def save_heard(audio: np.ndarray, text: str) -> None:

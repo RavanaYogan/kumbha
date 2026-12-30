@@ -85,10 +85,9 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
   him or gets answered: when the speakers were playing, what they played (recorded from the sound card's "Stereo
   Mix" input) is transcribed too, and words that match are ignored. You talking over a video still counts.
   English only: Tamil played by the PC isn't caught yet.
-- ✅ **Kumbha hears Tamil.** A second, multilingual Whisper checks each turn's language and writes Tamil speech in
-  Tamil script; the local model understands it ("Spotify open பண்ணு" opens Spotify).
-- ✅ **Kumbha answers Tamil in Tanglish.** He still acts locally; his short reply is rewritten in Tanglish by Gemini
-  and spoken by the Tamil voice Pallavi. English requests stay English (`KUMBHA_TANGLISH=off` for English only).
+- ⏸️ **Tamil speech: taken out for now (0.3.0).** The second, multilingual Whisper that heard Tamil used about
+  1 GB of GPU memory and ran on every turn, so Kumbha hears English only until it comes back in a lighter form.
+  Ravana still talks Tanglish.
 - ✅ **Voice effect.** An optional deep, metallic effect.
 - ✅ **Voice cloning pipeline.** Record your own clips, prepare long recordings and fine-tune GPT-SoVITS to speak in your voice (optional, see below).
 
@@ -307,9 +306,6 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `KUMBHA_PLANNER` | `lines` | How the local model writes PC commands: `lines` (one action per line, run as written) or `tools` (JSON tool calls) |
 | `PC_SOUND_CHECK` | `on` | Ignore speech that came out of the PC's speakers (needs a loopback input such as Stereo Mix) |
 | `PC_SOUND_DEVICE` | `stereo mix,what u hear,loopback` | Names of the loopback input to look for |
-| `TAMIL_EAR` | `on` | Hear Tamil speech (multilingual Whisper, ~1 GB on the GPU, ~0.2 s a turn); `off` = English only |
-| `TAMIL_WHISPER` | `large-v3-turbo` | The Tamil ear's Whisper model |
-| `KUMBHA_TANGLISH` | `on` | Answer Tamil requests in Tanglish (rewritten by Gemini); `off` = always English |
 | `KUMBHA_TAMIL_VOICE` | `ta-IN-PallaviNeural` | The voice for Kumbha's Tanglish replies |
 | `KUMBHA_BROWSER` | `brave` | Browser for "open the browser", websites and searches (brave, chrome, firefox, edge) |
 | `VOICE_WAKE` | `on` | Listen for "Hey Kumbha" / "Wake up, Kumbhakarna" in standby (`off` = hotkey only) |

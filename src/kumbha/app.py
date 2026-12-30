@@ -228,7 +228,6 @@ class Engine:
         self.tools: T.Tools | None = None
         self.ear: A.Listener | None = None
         self.stt = None
-        self.tamil_ear: A.TamilEar | None = None  # Tamil speech, in Tamil script (TAMIL_EAR)
         self.pc = playback.PcCheck()  # tells the PC's own sound (videos, calls, samples, Kumbha) from the owner
         self.asking = False  # waiting for the password or a yes: barge-in is paused
         self.secret: str | None = None  # a password typed in the card
@@ -447,16 +446,7 @@ class Engine:
         return False
 
     def hear(self, audio, keep: bool = True, answer: bool = False) -> str:
-        """What was said: in Tamil script when the Tamil ear hears Tamil, else in English. answer: to a yes-or-no question."""
-        if self.tamil_ear:
-            try:
-                if text := self.tamil_ear.hear(audio):
-                    if keep:
-                        A.save_heard(audio, text)
-                    return text
-            except Exception:
-                log.exception("The Tamil ear failed: English only from now on")
-                self.tamil_ear = None
+        """What was said, in English. answer: to a yes-or-no question."""
         return A.transcribe(self.stt, audio, keep=keep, chat=self.chat_ready(), answer=answer)
 
     def ask_yes(self, question: str) -> bool:
@@ -585,9 +575,6 @@ class Engine:
         if self.stt is None:
             self.state("starting", "Loading the ears")
             self.stt = self._ready("Speech recognition is", lambda: A.WhisperModel(WHISPER, device="cuda", compute_type="float16"))
-            if A.TAMIL_EAR:
-                self.tamil_ear = A.TamilEar()
-                threading.Thread(target=self.tamil_ear.load, daemon=True).start()
         stt = self.stt
         ear = self.ear = self.ear or A.Listener()
         ear.hold.clear()
