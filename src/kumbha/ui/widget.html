@@ -49,6 +49,32 @@
   footer button.plain { background: none; border: 0; padding: 0 0 0 6px; color: var(--muted); text-decoration: underline dotted; }
   footer button.plain:hover { color: #f2f2f4; background: none; }
   footer button.plain:disabled { text-decoration: none; cursor: default; }
+  /* the Brains page: what each brain runs on */
+  .panel[hidden] { display: none; }
+  .h2row { display: flex; align-items: center; justify-content: space-between; }
+  .link { font: inherit; font-size: 11.5px; color: var(--muted); background: none; border: 0; cursor: pointer; text-decoration: underline dotted; }
+  .link:hover { color: #f2f2f4; }
+  #brains { gap: 7px; }
+  #brains header button { font: inherit; color: #f2f2f4; background: #1d1d21; border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+  .tabs { display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: #151518; border: 1px solid var(--line); }
+  .tabs button { flex: 1; font: inherit; color: var(--muted); background: none; border: 0; border-radius: 7px; padding: 4px; cursor: pointer; }
+  .tabs button[aria-selected="true"] { color: #fff; background: #26262b; }
+  .chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .chips button { font: inherit; font-size: 11.5px; color: #d8d8dc; background: #151518; border: 1px solid var(--line); border-radius: 8px;
+                  padding: 4px 2px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chips button:hover { border-color: rgba(var(--rgb), .5); }
+  .chips button[aria-pressed="true"] { color: #fff; background: rgba(var(--rgb), .2); border-color: rgb(var(--rgb)); }
+  #hint { font-size: 11.5px; color: var(--muted); min-height: 16px; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field[hidden] { display: none; }
+  .field label { font-size: 11px; color: var(--muted); }
+  .field input { font: inherit; color: #f2f2f4; background: #151518; border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; outline: none; user-select: text; }
+  .field input:focus { border-color: rgba(var(--rgb), .6); }
+  #brain-save { font: inherit; color: #fff; background: rgb(var(--rgb)); border: 0; border-radius: 8px; padding: 7px; cursor: pointer; font-weight: 600; }
+  #brain-save:disabled { opacity: .5; cursor: default; }
+  #brain-msg { font-size: 11.5px; line-height: 1.35; color: var(--muted); }
+  #brain-msg.ok { color: #34d399; }
+  #brain-msg.bad { color: #f87171; }
 </style>
 </head>
 <body>
@@ -70,7 +96,7 @@
       <button class="sw" id="subtitles" role="switch" aria-checked="false" aria-label="Subtitles on"></button></div>
   </div>
 
-  <h2>Model health</h2>
+  <div class="h2row"><h2>Model health</h2><button class="link" id="open-brains" title="Pick the model or server each brain runs on">Brains</button></div>
   <div class="group health" id="health"></div>
 
   <div class="group">
@@ -81,6 +107,20 @@
   </div>
 
   <footer><span><span id="version"></span><button class="plain" id="update" hidden></button></span><button id="quit">Quit Kumbha</button></footer>
+</div>
+
+<div class="panel" id="brains" hidden>
+  <header><div><h1>Brains</h1><div id="now" class="small" style="font-size:12px;color:var(--muted)"></div></div>
+    <button id="brains-back" style="margin-left:auto">Back</button></header>
+  <div class="tabs" role="tablist"><button role="tab" data-role="kumbha">Kumbha</button><button role="tab" data-role="chat" id="tab-chat">Ravana</button></div>
+  <div class="chips" id="chips"></div>
+  <div id="hint"></div>
+  <div class="field" id="f-model"><label for="b-model">Model (several, comma separated: the next takes over)</label>
+    <input id="b-model" spellcheck="false" autocomplete="off"></div>
+  <div class="field" id="f-url"><label for="b-url">Server address</label><input id="b-url" spellcheck="false" autocomplete="off"></div>
+  <div class="field" id="f-key"><label for="b-key">API key</label><input id="b-key" type="password" spellcheck="false" autocomplete="off"></div>
+  <button id="brain-save">Check and use</button>
+  <div id="brain-msg" role="status"></div>
 </div>
 <script>
   const $ = (id) => document.getElementById(id);
@@ -95,7 +135,7 @@
     for (const k of KEYS) $(k).setAttribute("aria-checked", String(!!h[k]));
     $("ravana-name").textContent = h.chat_name;
     $("ravana").disabled = !h.ravana_possible;
-    $("ravana-note").textContent = h.ravana_possible ? 'Chat character: say "switch to ' + h.chat_name + '"' : "Needs a Gemini key in .env";
+    $("ravana-note").textContent = h.ravana_possible ? 'Chat character: say "switch to ' + h.chat_name + '"' : "Needs a brain: open Brains above";
     $("hotkey-note").textContent = `${h.hotkey} wakes him; press it again to end`;
     $("health").replaceChildren(...h.parts.map((p) => {
       const row = document.createElement("div");
@@ -135,6 +175,68 @@
   $("quit").onclick = () => post("/api/quit");
   $("restart").onclick = async () => { $("restart").hidden = true; await post("/api/restart"); setTimeout(refresh, 300); };
   $("update").onclick = async () => { await post("/api/update", { action: $("update").dataset.action }); setTimeout(refresh, 300); };
+  // Brains: which provider and model each brain runs on. Keys go to the app once and are never shown again.
+  let BR = null, role = "kumbha", chosen = "";
+  const EXTRA = { kumbha: { name: "auto", title: "Auto", hint: "Ollama on this PC when it has the model, else Gemini", kind: "auto" },
+                  chat: { name: "same", title: "Same", hint: "The same provider, model and key as Kumbha", kind: "same" } };
+  const providers = () => [EXTRA[role], ...BR.providers];
+  async function loadBrains() {
+    const r = await fetch("/api/brain", { headers: H });
+    if (r.ok) BR = await r.json();
+    else if (r.status === 403) location.reload();
+    return r.ok;
+  }
+  function showRole(r, keepMsg) {
+    role = r;
+    for (const b of document.querySelectorAll(".tabs button")) b.setAttribute("aria-selected", String(b.dataset.role === r));
+    $("tab-chat").textContent = BR.names.chat;
+    const cur = BR.roles[r];
+    $("now").textContent = cur.running ? `Now: ${cur.running}` : `${BR.names[r]} has no brain yet`;
+    choose(cur.provider || EXTRA[r].name, true);
+    if (!keepMsg) setMsg("");
+  }
+  function choose(name, fromSaved) {
+    chosen = name;
+    const p = providers().find((x) => x.name === name) || EXTRA[role], cur = BR.roles[role], same = name === cur.provider;
+    $("chips").replaceChildren(...providers().map((x) => {
+      const b = document.createElement("button");
+      b.textContent = x.title; b.title = x.hint; b.setAttribute("aria-pressed", String(x.name === name));
+      b.onclick = () => choose(x.name);
+      return b;
+    }));
+    $("hint").textContent = p.hint || "";
+    const remote = p.kind === "openai" && !p.local, needsUrl = p.name === "custom";
+    $("f-model").hidden = p.kind === "same";
+    $("f-url").hidden = !["openai", "ollama"].includes(p.kind);
+    $("f-key").hidden = !(p.kind === "gemini" || remote || needsUrl);
+    $("b-model").value = same ? cur.model : "";
+    $("b-model").placeholder = p.kind === "ollama" || p.kind === "auto" ? "qwen3:4b-instruct" : p.kind === "gemini" ? "gemini-2.5-flash"
+                               : p.local ? "Empty: the model the server has loaded" : "The model's name, as the provider writes it";
+    $("b-url").value = same && cur.url !== p.url ? cur.url : "";
+    $("b-url").placeholder = p.url || "https://…/v1";
+    $("b-key").value = "";
+    $("b-key").placeholder = same && cur.key_set ? "Saved: leave empty to keep it" : p.key_env ? `Paste the key (or set ${p.key_env} in .env)` : "Only if the server asks for one";
+    if (BR.local_only && role === "kumbha") setMsg("LOCAL_ONLY is on in .env: Kumbha stays on the local model.", "bad");
+  }
+  function setMsg(text, kind = "") { $("brain-msg").textContent = text; $("brain-msg").className = kind; }
+  $("open-brains").onclick = async () => {
+    if (!(await loadBrains())) return;
+    $("panel").hidden = true; $("brains").hidden = false; showRole(role);
+  };
+  $("brains-back").onclick = () => { $("brains").hidden = true; $("panel").hidden = false; refresh(); };
+  for (const b of document.querySelectorAll(".tabs button")) b.onclick = () => showRole(b.dataset.role);
+  $("brain-save").onclick = async () => {
+    const body = { role, provider: chosen, model: $("b-model").value.trim(), url: $("b-url").value.trim(), key: $("b-key").value.trim() };
+    $("brain-save").disabled = true; setMsg("Checking the server, the key and the model…");
+    try {
+      const r = await post("/api/brain", body);
+      const res = r.ok ? await r.json() : { ok: false, detail: r.status === 400 ? "Something in the form isn't allowed (too long, or a line break)" : `The app said ${r.status}` };
+      $("b-key").value = "";
+      if (res.ok) { await loadBrains(); showRole(role, true); }
+      setMsg(res.detail, res.ok ? "ok" : "bad");
+    } catch { setMsg("The app isn't answering", "bad"); }
+    $("brain-save").disabled = false;
+  };
   addEventListener("blur", () => api()?.hide());  // closes like a tray flyout when you click elsewhere
   addEventListener("keydown", (e) => { if (e.key === "Escape") api()?.hide(); });
   addEventListener("focus", refresh);

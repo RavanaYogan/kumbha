@@ -36,6 +36,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 
 from kumbha import ROOT
+from kumbha import providers as P
 from kumbha.knowledge import PURE as ANSWERS
 from kumbha.knowledge import fix_weekdays, parse_day
 
@@ -57,11 +58,9 @@ MAX_TOKENS = 8192  # includes thinking tokens; the persona keeps spoken answers 
 MAX_TOOL_ROUNDS = 5  # computer actions in a row for one request ("open Spotify and turn it up")
 GEMINI_MODEL = "gemini-2.5-flash"
 # Free-tier quota is per model, so each brain has a chain to fall back on (GEMINI_MODELS / CHAT_GEMINI_MODELS in .env)
-KUMBHA_GEMINI_MODELS = "gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite"
-CHAT_GEMINI_MODELS = "gemini-3.1-flash-lite,gemini-2.5-flash-lite,gemini-flash-lite-latest,gemini-2.5-flash"
+KUMBHA_GEMINI_MODELS, CHAT_GEMINI_MODELS = P.KUMBHA_GEMINI_MODELS, P.CHAT_GEMINI_MODELS
 QUOTA_REST_S = 3600  # a model that ran out of quota is skipped this long
-OLLAMA_MODEL = "qwen3:4b-instruct"  # local model for commands: ~4 GB on the GPU, under a second per command
-OLLAMA_URL = "http://127.0.0.1:11434"
+OLLAMA_MODEL, OLLAMA_URL = P.OLLAMA_MODEL, P.OLLAMA_URL  # the local model for commands, and where Ollama listens
 OLLAMA_EXE = ROOT / "engines" / "ollama" / "ollama.exe"  # the standalone command-line build (no desktop app)
 OLLAMA_LOG = ROOT / "logs" / "ollama.log"
 OLLAMA_START_S = 60  # how long to wait for a server Kumbha started himself (a cold start can take ~25 s)
@@ -104,6 +103,7 @@ HARD_TIMEOUT_MS = 60_000  # no answer from Gemini in this time: the local model 
 HARD_THINKING = int(os.getenv("HARD_THINKING", "512") or 0)  # thinking tokens for a hard question (-1: Gemini decides, slow)
 GEMINI_WAIT_S = float(os.getenv("GEMINI_WAIT_S", "12") or 12)  # Gemini silent this long: the next model takes over
 STUCK_REST_S = 60  # a model that got stuck is skipped for this long
+model_chain = P.model_chain
 SOLO_TEMPERATURE, SOLO_REPLY_TOKENS = 0.3, 360  # steadier tool choice; room for a short explanation
 SOLO_HISTORY = 4  # recent exchanges (question and its answer) the solo brain sees, for follow-up questions
 # "..., Done, Master." tacked onto a plain answer: a small model's habit; it says nothing and isn't true
@@ -643,9 +643,10 @@ class GeminiBrain(Brain):
 
     def __init__(self, memory: Memory, persona: str = PERSONA, temperature: float = 0.4,
                  key_env: str = "GEMINI_API_KEY", fallback_env: str | None = None,
-                 models: list[str] | None = None, timeout_ms: int | None = None, thinking: int = -1) -> None:
+                 models: list[str] | None = None, timeout_ms: int | None = None, thinking: int = -1,
+                 key: str | None = None) -> None:
         super().__init__(memory, persona, temperature)
-        key = os.getenv(key_env, "").strip()
+        key = key or os.getenv(key_env, "").strip()
         if not key and fallback_env:
             key = os.getenv(fallback_env, "").strip()
             if key:
@@ -758,6 +759,201 @@ class GeminiBrain(Brain):
             results = [types.Part.from_function_response(name=c.name, response=run_tool(c.name, dict(c.args or {})))
                        for c in calls]
             contents.append(types.Content(role="user", parts=results))
+            if said:
+                yield "text", " "  # keep the next round's words apart from the last
+
+
+class EndpointError(requests.HTTPError):
+    """An OpenAI-compatible server turned a request down. `code` is the HTTP status (429: out of quota)."""
+
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ThinkSplitter:
+    """Splits an answer that starts with <think>...</think> (reasoning models on some local servers) into the
+    thought and the words to say, as the pieces stream in."""
+
+    def __init__(self) -> None:
+        self.buf, self.state = "", "start"  # start -> think -> after (spaces after the thought dropped) -> text
+
+    def feed(self, piece: str) -> list[tuple[str, str]]:
+        if self.state == "after":
+            piece = piece.lstrip()
+            if piece:
+                self.state = "text"
+        if self.state in ("text", "after"):
+            return [("text", piece)] if piece else []
+        self.buf += piece
+        if self.state == "start":
+            s = self.buf.lstrip()
+            if s.startswith("<think>"):
+                self.state, self.buf = "think", s[len("<think>"):]
+            elif "<think>".startswith(s):
+                return []  # too short to tell yet
+            else:
+                out, self.state, self.buf = [("text", self.buf)], "text", ""
+                return out
+        end = self.buf.find("</think>")
+        if end < 0:
+            return []
+        thought, rest = self.buf[:end].strip(), self.buf[end + len("</think>"):].lstrip()
+        self.state, self.buf = "text" if rest else "after", ""
+        return [(k, v) for k, v in (("thought", thought), ("text", rest)) if v]
+
+    def flush(self) -> list[tuple[str, str]]:
+        buf, self.buf = self.buf, ""
+        if not buf.strip():
+            return []
+        return [("thought", buf.strip())] if self.state == "think" else [("text", buf)]
+
+
+class OpenAIBrain(Brain):
+    """Any server with the OpenAI chat-completions API (see providers.py): OpenAI, Groq, OpenRouter, Mistral,
+    DeepSeek, Together, LM Studio, llama.cpp, vLLM, Ollama's /v1 and others. The answer streams in and tool calls
+    run as they come back, as with Gemini. `models` is a chain: a model out of quota (429), busy (5xx) or silent for
+    wait_s before it has answered hands the request to the next one."""
+
+    LOCAL_WAIT_S = 90  # a server on this PC may have to load the model first
+
+    def __init__(self, memory: Memory, persona: str = PERSONA, temperature: float = 0.4, *, url: str,
+                 models: list[str], key: str = "", title: str = "OpenAI-compatible", local: bool = False) -> None:
+        super().__init__(memory, persona, temperature)
+        if not models:
+            raise RuntimeError(f"No model set for {title}")
+        self.url, self.models, self.title = url.rstrip("/"), list(models), title
+        self.http = requests.Session()
+        if key:
+            self.http.headers["Authorization"] = f"Bearer {key}"  # only ever sent to this server; never logged
+        self.wait_s = self.LOCAL_WAIT_S if local else GEMINI_WAIT_S
+        self.resting: dict[str, float] = {}  # model -> time it may be tried again
+        self.refused: set[str] = set()  # request fields this server turned down (max_tokens, temperature)
+        self.model = self.models[0]
+        self.label = f"{self.model} ({title})"
+        log.info("Brain of %s: %s on %s", memory.who, " -> ".join(self.models), title)
+
+    available = GeminiBrain.available
+    _pick = GeminiBrain._pick
+
+    def _open(self, model: str, messages: list, tools: list | None) -> requests.Response:
+        """Start a streamed answer. A field the server refuses is dropped and the request sent again: newer OpenAI
+        models want max_completion_tokens instead of max_tokens, reasoning models take no temperature."""
+        body = {"model": model, "messages": messages, "stream": True, "temperature": self.temperature,
+                "max_tokens": MAX_TOKENS}
+        if tools:
+            body["tools"] = tools
+        while True:
+            sent = {k: v for k, v in body.items() if k not in self.refused}
+            if "max_tokens" in self.refused and "max_completion_tokens" not in self.refused:
+                sent["max_completion_tokens"] = MAX_TOKENS
+            r = self.http.post(f"{self.url}/chat/completions", json=sent, stream=True, timeout=(10, self.wait_s))
+            if r.status_code < 400:
+                return r
+            text = r.text[:400]
+            r.close()
+            field = next((f for f in ("max_tokens", "max_completion_tokens", "temperature")
+                          if r.status_code == 400 and f in text and f not in self.refused), None)
+            if not field:
+                raise EndpointError(r.status_code, f"{self.title} {r.status_code}: {text}")
+            log.info("%s doesn't take %s: sending without it", self.title, field)
+            self.refused.add(field)
+
+    def _round(self, model: str, messages: list, tools: list | None, calls: dict):
+        """One request. Yields ("thought", text) and ("text", piece); tool calls gather in `calls` (index -> parts)."""
+        split, thinking = ThinkSplitter(), []
+
+        def thought():
+            text = "".join(thinking).strip()
+            thinking.clear()
+            return [("thought", text)] if text else []
+
+        with self._open(model, messages, tools) as r:
+            for raw in r.iter_lines():
+                if not raw.startswith(b"data:"):
+                    continue  # blank lines and ": keep-alive" comments
+                data = raw[5:].strip()
+                if data == b"[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except ValueError:
+                    continue
+                if err := chunk.get("error"):
+                    code = err.get("code") if isinstance(err, dict) else None
+                    raise EndpointError(int(code) if str(code).isdigit() else 500,
+                                        f"{self.title}: {str(err.get('message', err) if isinstance(err, dict) else err)[:300]}")
+                for choice in chunk.get("choices") or []:
+                    delta = choice.get("delta") or {}
+                    if reasoning := delta.get("reasoning_content") or delta.get("reasoning"):
+                        thinking.append(reasoning if isinstance(reasoning, str) else "")
+                    if delta.get("content"):
+                        yield from thought()
+                        yield from split.feed(delta["content"])
+                    for i, tc in enumerate(delta.get("tool_calls") or []):
+                        yield from thought()
+                        c = calls.setdefault(tc.get("index", i), {"id": "", "name": "", "arguments": ""})
+                        fn = tc.get("function") or {}
+                        c["id"] = tc.get("id") or c["id"]
+                        c["name"] = fn.get("name") or c["name"]
+                        args = fn.get("arguments")
+                        if isinstance(args, dict):  # some servers send the arguments whole, as an object
+                            c["arguments"] = json.dumps(args)
+                        elif args:
+                            c["arguments"] += args
+        yield from thought()
+        yield from split.flush()
+
+    def stream(self, user_text: str, declarations=None, run_tool=None):
+        tools = [{"type": "function", "function": {"name": d.name, "description": d.description,
+                  "parameters": d.parameters_json_schema or {"type": "object", "properties": {}}}}
+                 for d in declarations] if declarations and run_tool else None
+        schemas = {d.name: d.parameters_json_schema for d in declarations or []}
+        messages = [{"role": "system", "content": system_prompt(self.persona, self.memory.context(user_text, self.recall_chats))}]
+        messages += [{"role": "assistant" if m["role"] == "model" else "user", "content": m["text"]} for m in self.memory.messages]
+        messages.append({"role": "user", "content": user_text + (f"\n\n({self.turn_hint})" if self.turn_hint else "")})
+        said, chain = False, self._pick()
+        for _ in range(MAX_TOOL_ROUNDS + 1):
+            while True:
+                model, calls, text = chain[0], {}, []
+                try:
+                    for kind, piece in self._round(model, messages, tools, calls):
+                        if kind == "text":
+                            said = True
+                            text.append(piece)
+                        yield kind, piece
+                    break
+                except requests.RequestException as e:  # EndpointError is one too
+                    code = getattr(e, "code", None) or 0
+                    silent = isinstance(e, requests.Timeout) or "timed out" in str(e).lower()
+                    if code == 429:
+                        self.resting[model] = time.monotonic() + QUOTA_REST_S
+                    elif silent:
+                        self.resting[model] = time.monotonic() + STUCK_REST_S
+                    if text or calls:
+                        if not silent:
+                            raise
+                        log.warning("%s went silent mid-answer: the reply ends there", model)
+                        calls = {}  # a half-written action isn't run
+                        break
+                    if not (code == 429 or code >= 500 or silent) or len(chain) == 1:
+                        raise
+                    log.warning("%s is %s: %s takes over", model,
+                                "out of quota" if code == 429 else "silent" if silent else "busy", chain[1])
+                    chain = chain[1:]
+            self.model, self.label = model, f"{model} ({self.title})"
+            if not calls or not tools:
+                return
+            ordered = [calls[i] for i in sorted(calls)]
+            for n, c in enumerate(ordered):
+                c["id"] = c["id"] or f"call_{n}"
+            messages.append({"role": "assistant", "content": "".join(text) or None,
+                             "tool_calls": [{"id": c["id"], "type": "function",
+                                             "function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}
+                                            for c in ordered]})
+            for c in ordered:
+                name, args = parse_call({"function": {"name": c["name"], "arguments": c["arguments"] or "{}"}}, schemas)
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": json.dumps(run_tool(name, args))})
             if said:
                 yield "text", " "  # keep the next round's words apart from the last
 
@@ -1003,40 +1199,54 @@ def use_gemini_for_hard(brain: OllamaBrain) -> None:
     log.info("Hard questions (long why, explain) go to Gemini; the local model answers if it can't")
 
 
-def local_brain(memory: Memory) -> Brain:
+def local_brain(memory: Memory, cfg: P.BrainConfig | None = None) -> Brain:
     """The one brain of LOCAL_ONLY mode: the local model does commands, questions, lookups and conversation."""
-    url, model = os.getenv("OLLAMA_URL", OLLAMA_URL).strip() or OLLAMA_URL, os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).strip() or OLLAMA_MODEL
-    brain = OllamaBrain(memory, SOLO_PERSONA, SOLO_TEMPERATURE, url, model, SOLO_REPLY_TOKENS, SOLO_HISTORY)
+    cfg = cfg or P.config("kumbha", "ollama")
+    brain = OllamaBrain(memory, SOLO_PERSONA, SOLO_TEMPERATURE, cfg.url, cfg.models[0], SOLO_REPLY_TOKENS, SOLO_HISTORY)
     brain.recall_chats = False  # saved facts only; the recent exchanges come in through the history note
     brain.solo = True
     use_gemini_for_hard(brain)
     return brain
 
 
+def endpoint_brain(memory: Memory, cfg: P.BrainConfig, persona: str, temperature: float) -> Brain:
+    """A streaming brain on cfg's provider: Gemini through its own API, everything else (Ollama too) through the
+    OpenAI chat API."""
+    kind = cfg.provider.kind
+    if kind == "gemini":
+        return GeminiBrain(memory, persona, temperature, "GEMINI_API_KEY", models=cfg.models, key=cfg.key)
+    if kind == "ollama":  # Ollama's OpenAI-compatible API streams, which a conversation needs
+        if not ollama_ready(cfg.url, cfg.models[0]):
+            raise RuntimeError(f"Ollama with {cfg.models[0]} isn't available (see {OLLAMA_LOG})")
+        return OpenAIBrain(memory, persona, temperature, url=f"{cfg.url}/v1", models=cfg.models, title="Ollama", local=True)
+    if why := P.check_url(cfg.url, cfg.key):
+        raise RuntimeError(f"{cfg.provider.title}: {why}")
+    return OpenAIBrain(memory, persona, temperature, url=cfg.url, models=P.pick_model(cfg), key=cfg.key,
+                       title=cfg.provider.title, local=cfg.provider.local or P.is_local(cfg.url))
+
+
 def kumbha_brain(memory: Memory) -> Brain:
-    """Kumbha: a local model when KUMBHA_BRAIN=auto finds Ollama with the model pulled (or =ollama), else Gemini.
-    With LOCAL_ONLY there is no Gemini fallback: the local model does everything."""
-    want = os.getenv("KUMBHA_BRAIN", "auto").strip().lower()
-    url, model = os.getenv("OLLAMA_URL", OLLAMA_URL).strip() or OLLAMA_URL, os.getenv("OLLAMA_MODEL", OLLAMA_MODEL).strip() or OLLAMA_MODEL
+    """Kumbha's brain, as KUMBHA_BRAIN sets it (see providers.py). auto: the local model when Ollama has it, else
+    Gemini. Ollama gets the command brain made for small local models; every other provider streams like Gemini.
+    With LOCAL_ONLY the local model does everything, with no fallback."""
+    cfg = P.config("kumbha")
     if LOCAL_ONLY:
-        if not ollama_ready(url, model):
-            sys.exit(f"LOCAL_ONLY is on but Ollama with {model} isn't available (see {OLLAMA_LOG}).")
-        return local_brain(memory)
-    if want in ("auto", "ollama") and (want == "ollama" or ollama_ready(url, model)):
-        brain = OllamaBrain(memory, PERSONA, 0.4, url, model)
-        brain.recall_chats = False  # commands: saved facts only; old chat replies get copied by a small model
-        use_gemini_for_hard(brain)
-        return brain
-    if want == "auto":
-        log.info("Kumbha runs on Gemini (install Ollama and pull %s to go offline)", model)
-    try:
-        chain = model_chain(os.getenv("GEMINI_MODELS") or KUMBHA_GEMINI_MODELS)
-        pinned = model_chain(os.getenv("GEMINI_MODEL", ""))  # an older single-model setting goes first
-        brain = GeminiBrain(memory, PERSONA, 0.4, "GEMINI_API_KEY", models=list(dict.fromkeys(pinned + chain)))
-        brain.recall_chats = False
-        return brain
-    except RuntimeError as e:
-        sys.exit(str(e))
+        local = P.config("kumbha", "ollama") if cfg.provider.kind != "ollama" else cfg
+        if not ollama_ready(local.url, local.models[0]):
+            raise RuntimeError(f"LOCAL_ONLY is on but Ollama with {local.models[0]} isn't available (see {OLLAMA_LOG}).")
+        return local_brain(memory, local)
+    if cfg.provider.kind == "ollama":
+        ready = ollama_ready(cfg.url, cfg.models[0])  # starts Kumbha's own Ollama server if it isn't running
+        if ready or not cfg.auto:
+            brain = OllamaBrain(memory, PERSONA, 0.4, cfg.url, cfg.models[0])
+            brain.recall_chats = False  # commands: saved facts only; old chat replies get copied by a small model
+            use_gemini_for_hard(brain)
+            return brain
+        log.info("Kumbha runs on Gemini (install Ollama and pull %s to go offline)", cfg.models[0])
+        cfg = P.config("kumbha", "gemini")
+    brain = endpoint_brain(memory, cfg, PERSONA, 0.4)
+    brain.recall_chats = False
+    return brain
 
 
 ENGLISH = """
@@ -1058,13 +1268,48 @@ def set_chat_language(brain: Brain, language: str) -> None:
 
 
 def chat_brain(memory: Memory, language: str | None = None) -> Brain:
-    """The chat character: Gemini on the main key (GEMINI_API_KEY); CHAT_GEMINI_API_KEY only if that one isn't set."""
-    brain = GeminiBrain(memory, "", 0.7, "GEMINI_API_KEY", fallback_env="CHAT_GEMINI_API_KEY",
-                       models=model_chain(os.getenv("CHAT_GEMINI_MODELS") or CHAT_GEMINI_MODELS))
+    """The chat character's brain, as CHAT_BRAIN sets it (default Gemini; see providers.py). Always a streaming
+    brain: his longer answers are spoken while they're still coming."""
+    cfg = P.config("chat")
+    if cfg.auto:  # CHAT_BRAIN=same while Kumbha is on auto
+        cfg = cfg if ollama_ready(cfg.url, cfg.models[0]) else P.config("chat", "gemini")
+    brain = endpoint_brain(memory, cfg, "", 0.7)
     set_chat_language(brain, language or chat_language())
     return brain
 
 
-def model_chain(text: str) -> list[str]:
-    """'a, b,c' -> ['a', 'b', 'c'] (also takes a single model, or the old 'model  (comment)' style)."""
-    return [m.strip().split()[0] for m in text.split(",") if m.strip()]
+def check_brain(cfg: P.BrainConfig) -> str:
+    """A quick check before switching a brain, without spending a request: the server answers, the key works and
+    the model is there. Returns what was found; raises RuntimeError with the reason in plain words."""
+    kind = cfg.provider.kind
+    if kind == "ollama":
+        if not ollama_ready(cfg.url, cfg.models[0]):
+            raise RuntimeError(f"Ollama doesn't have {cfg.models[0]} yet: run  ollama pull {cfg.models[0]}")
+        return f"{cfg.models[0]} is ready in Ollama"
+    if kind == "gemini":
+        if not cfg.key:
+            raise RuntimeError("Needs a Gemini key (free at aistudio.google.com/apikey)")
+        try:
+            client = genai.Client(api_key=cfg.key, http_options=types.HttpOptions(api_version="v1beta", timeout=10_000))
+            names = {m.name.removeprefix("models/") for m in client.models.list()}
+        except genai_errors.APIError as e:
+            raise RuntimeError("The key was refused" if e.code in (400, 401, 403) else f"Gemini said {e.code}") from None
+        except Exception as e:
+            raise RuntimeError(f"Gemini isn't answering ({type(e).__name__})") from None
+        found = [m for m in cfg.models if m in names]
+        if not found:
+            raise RuntimeError(f"Gemini has no model called {cfg.models[0]}")
+        return f"Key works: {found[0]}"
+    if why := P.check_url(cfg.url, cfg.key):
+        raise RuntimeError(why)
+    try:
+        offered = P.server_models(cfg.url, cfg.key)
+    except PermissionError:
+        raise RuntimeError("The key was refused") from None
+    except Exception as e:
+        raise RuntimeError(f"No answer from {cfg.url} ({type(e).__name__})") from None
+    models = P.pick_model(cfg)
+    if offered and not any(m in offered for m in models):
+        raise RuntimeError(f"{cfg.provider.title} has no model called {models[0]}")
+    return f"Connected: {models[0]}"
+
