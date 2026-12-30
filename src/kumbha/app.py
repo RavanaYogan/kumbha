@@ -55,6 +55,7 @@ from kumbha import brains as B
 from kumbha import decide
 from kumbha import hotkey as H
 from kumbha import playback
+from kumbha import providers as P
 from kumbha import tamil
 from kumbha import tools as T
 from kumbha import voices as V
@@ -70,7 +71,7 @@ TOKEN = secrets.token_urlsafe(32)  # new every run; only the card's own page get
 TOKEN_SLOT = b"__KUMBHA_TOKEN__"  # placeholder in index.html
 QUERY = re.compile(r"\?[^\s\"]*")  # a URL's query string in a logged request line
 API = {"/api/text", "/api/wake", "/api/stop", "/api/password", "/api/settings", "/api/quit", "/api/update",
-       "/api/restart"}
+       "/api/restart", "/api/brain"}
 PAGES = {"/": "index.html", "/island": "island.html", "/widget": "widget.html"}  # served with this run's token
 MAX_BODY, MAX_TEXT, MAX_CODE = 16 * 1024, 2000, 128  # bytes; characters
 DRAIN_MAX = 64 * 1024  # a refused request's body is read and dropped up to this size, so the refusal arrives cleanly
@@ -228,7 +229,6 @@ class Engine:
         self.tools: T.Tools | None = None
         self.ear: A.Listener | None = None
         self.stt = None
-        self.tamil_ear: A.TamilEar | None = None  # Tamil speech, in Tamil script (TAMIL_EAR)
         self.pc = playback.PcCheck()  # tells the PC's own sound (videos, calls, samples, Kumbha) from the owner
         self.asking = False  # waiting for the password or a yes: barge-in is paused
         self.secret: str | None = None  # a password typed in the card
@@ -252,7 +252,7 @@ class Engine:
             self.speaker.say(f"{B.chat_name()} is switched off. Turn him on in the tray, or I'll answer myself.")
             return False
         if who == "chat" and "chat" not in self.brains:
-            self.speaker.say("The chat assistant isn't set up yet. It needs a Gemini key in the settings file.")
+            self.speaker.say(f"{B.chat_name()} isn't set up yet. Pick his brain in the widget, under Brains.")
             return False
         if who != self.who:
             log.info("Switched to %s", self.names(who))
@@ -321,6 +321,19 @@ class Engine:
         if "chat" in self.brains:
             B.set_chat_language(self.brains["chat"], language)
 
+    def switch_brain(self, role: str) -> B.Brain:
+        """Build `role`'s brain again from the current settings (the widget's Brains) and use it from the next
+        reply on, keeping its memory. A reply already under way finishes on the old one. Raises if it can't be
+        built; the old brain then stays."""
+        old = self.brains.get(role)
+        memory = old.memory if old else (B.Memory() if role == "kumbha" else B.Memory(B.CHAT_DB_FILE, who=B.chat_name()))
+        brain = B.kumbha_brain(memory) if role == "kumbha" else B.chat_brain(memory, self.chat_language)
+        self.brains[role] = brain
+        log.info("%s's brain is now %s", self.names(role), brain.label)
+        if role == self.who:
+            self.hub.emit(type="ready", model=brain.label)
+        return brain
+
     def chat_ready(self) -> bool:
         """The chat character can be switched to: switched on in the tray and his brain loaded."""
         return self.ravana_on and "chat" in self.brains
@@ -340,14 +353,13 @@ class Engine:
             except (requests.RequestException, ValueError):
                 parts.append({"name": "Brain", "level": "bad", "detail": "Ollama isn't running"})
         else:
-            parts.append({"name": "Brain", "level": "ok", "detail": brain.label})
-        helper = getattr(brain, "helper", None) or self.brains.get("chat")
+            parts.append(quota_part("Brain", brain))
+        helper = getattr(brain, "helper", None)
         if isinstance(helper, B.GeminiBrain):
-            rest = [m for m in helper.models if helper.resting.get(m, 0) > time.monotonic()]
-            parts.append({"name": "Gemini", "level": "ok" if len(rest) < len(helper.models) else "warn",
-                          "detail": f"{len(rest)} of {len(helper.models)} models out of quota" if rest else "ready"})
-        else:
-            parts.append({"name": "Gemini", "level": "off", "detail": "no key, or switched off"})
+            parts.append(quota_part("Hard questions", helper))
+        chat = self.brains.get("chat")
+        parts.append(quota_part(B.chat_name(), chat) if chat else
+                     {"name": B.chat_name(), "level": "off", "detail": "no brain set (widget: Brains)"})
         parts.append({"name": "Ears", "level": "ok" if self.stt else "warn", "detail": f"Whisper {WHISPER} on the GPU" if self.stt else "loading"})
         if self.speaker:
             t = getattr(self.speaker, "last_tts", None)
@@ -447,16 +459,7 @@ class Engine:
         return False
 
     def hear(self, audio, keep: bool = True, answer: bool = False) -> str:
-        """What was said: in Tamil script when the Tamil ear hears Tamil, else in English. answer: to a yes-or-no question."""
-        if self.tamil_ear:
-            try:
-                if text := self.tamil_ear.hear(audio):
-                    if keep:
-                        A.save_heard(audio, text)
-                    return text
-            except Exception:
-                log.exception("The Tamil ear failed: English only from now on")
-                self.tamil_ear = None
+        """What was said, in English. answer: to a yes-or-no question."""
         return A.transcribe(self.stt, audio, keep=keep, chat=self.chat_ready(), answer=answer)
 
     def ask_yes(self, question: str) -> bool:
@@ -585,9 +588,6 @@ class Engine:
         if self.stt is None:
             self.state("starting", "Loading the ears")
             self.stt = self._ready("Speech recognition is", lambda: A.WhisperModel(WHISPER, device="cuda", compute_type="float16"))
-            if A.TAMIL_EAR:
-                self.tamil_ear = A.TamilEar()
-                threading.Thread(target=self.tamil_ear.load, daemon=True).start()
         stt = self.stt
         ear = self.ear = self.ear or A.Listener()
         ear.hold.clear()
@@ -798,9 +798,11 @@ class Engine:
             log.exception("Reply failed")
             code = getattr(e, "code", None)
             if code == 429:
-                msg = "I've used up today's free Gemini requests. Try again later."
-            elif code == 503:
-                msg = "Gemini is overloaded right now. Try again in a moment."
+                msg = "My brain is out of free requests for now. Try again later, or pick another model in the widget."
+            elif code in (502, 503, 504):
+                msg = "My brain's server is overloaded right now. Try again in a moment."
+            elif code in (401, 403):
+                msg = "My brain's key was refused. Check it in the widget, under Brains."
             elif no_connection(e) and self.who == "chat":
                 msg = f"No internet, Master. {B.chat_name()} needs it. Say switch to Kumbha: he works offline."
             elif no_connection(e):
@@ -891,6 +893,14 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = False  # on Windows the default lets a second Kumbha bind the same port silently
 
 
+def quota_part(name: str, brain: B.Brain) -> dict:
+    """A health row for a brain: its model, and how many of its models are out of quota (Gemini, OpenAI-compatible)."""
+    models, resting = getattr(brain, "models", None) or [], getattr(brain, "resting", {})
+    rest = [m for m in models if resting.get(m, 0) > time.monotonic()]
+    return {"name": name, "level": "warn" if models and len(rest) == len(models) else "ok",
+            "detail": brain.label + (f", {len(rest)} of {len(models)} out of quota" if rest else "")}
+
+
 def token_ok(given: str | None) -> bool:
     return bool(given) and hmac.compare_digest(given.encode(), TOKEN.encode())
 
@@ -949,6 +959,10 @@ def make_handler(hub: Hub, engine: Engine, controls: "Controls"):
                 if not token_ok(self.headers.get("X-Kumbha-Token")):
                     return self._refuse(403, "health without a valid token")
                 self._send(200, json.dumps(controls.status()).encode(), "application/json", {"Cache-Control": "no-store"})
+            elif path == "/api/brain":  # the widget's Brains page: providers and models, never a key
+                if not token_ok(self.headers.get("X-Kumbha-Token")):
+                    return self._refuse(403, "brain settings without a valid token")
+                self._send(200, json.dumps(controls.brain_info()).encode(), "application/json", {"Cache-Control": "no-store"})
             elif path == "/health":  # lets a card with an old token see the app is back, then reload
                 self._send(204)
             elif path.startswith("/vendor/") and path.endswith(tuple(VENDOR_TYPES)):  # Three.js and the face models
@@ -1034,6 +1048,17 @@ def make_handler(hub: Hub, engine: Engine, controls: "Controls"):
                 engine.hotkey()
             elif path == "/api/restart":  # the widget's Restart button, shown after the engine crashed
                 engine.restart()
+            elif path == "/api/brain":  # the widget's Brains page: switch a brain (checked first; the key is never logged)
+                try:
+                    role = body.get("role")
+                    if role not in P.ROLES:
+                        raise ValueError("unknown role")
+                    fields = {k: P.clean(body.get(k, ""), limit) for k, limit in
+                              (("provider", 40), ("model", P.MAX_MODEL), ("url", P.MAX_URL), ("key", P.MAX_KEY))}
+                except ValueError as e:
+                    return self._refuse(400, f"brain settings: {e}")
+                result = controls.set_brain(role, **fields)
+                return self._send(200, json.dumps(result).encode(), "application/json", {"Cache-Control": "no-store"})
             else:
                 engine.interrupt()
             self._send(204)
@@ -1058,6 +1083,7 @@ class Controls:
         engine.on_setting = self.set
         self.island = self.widget = self.tray = self.server = None
         self.hotkey_id: H.GlobalHotkey | None = None
+        self.brain_lock = threading.Lock()  # one brain switch at a time
         engine.ravana_on = self.values["ravana"]
         if not self.values["kumbha"]:
             engine.on.clear()
@@ -1128,6 +1154,69 @@ class Controls:
                 "english": self.values["english"], "ravana_possible": self.ravana_possible(), "autostart": self.get("autostart"), "hotkey": pretty_key(HOTKEY),
                 "chat_name": B.chat_name(), "status": text, "parts": self.engine.health(), "version": f"Kumbha {VERSION}",
                 "update": self.updater.info(), "engine_error": self.engine.phase == "error"}
+
+    def brain_info(self) -> dict:
+        """The widget's Brains page: what each brain runs on (provider, model, address, whether a key is set; never
+        the key itself) and the providers to pick from."""
+        roles = {}
+        for role, pre in P.ROLES.items():
+            try:
+                roles[role] = P.config(role).public()
+            except ValueError as e:
+                roles[role] = {"provider": "", "model": "", "url": "", "key_set": False, "describe": str(e)}
+            if role == "chat" and os.getenv("CHAT_BRAIN", "").strip().lower() == "same":
+                roles[role].update(provider="same", describe="Same as Kumbha")
+            brain = self.engine.brains.get(role)
+            roles[role]["running"] = brain.label if brain else ""
+        return {"roles": roles, "names": {"kumbha": NAME, "chat": B.chat_name()}, "local_only": B.LOCAL_ONLY,
+                "providers": [{"name": p.name, "title": p.title, "kind": p.kind, "url": p.url, "local": p.local,
+                               "hint": p.hint, "key_env": p.key_env} for p in P.PRESETS]}
+
+    def set_brain(self, role: str, provider: str, model: str = "", url: str = "", key: str = "") -> dict:
+        """Switch `role`'s brain: check the new settings (server, key, model), build the brain, then keep the
+        settings in .env. If anything fails, nothing changes and the reason comes back. An empty key keeps the saved
+        one, unless the provider changed: another provider's key is never sent to this one."""
+        pre, name = P.ROLES[role], provider.lower()
+        allowed = set(P.PROVIDERS) | ({"auto"} if role == "kumbha" else {"same"})
+        if name not in allowed:
+            return {"ok": False, "detail": f"Unknown provider {provider[:40]}"}
+        if B.LOCAL_ONLY and role == "kumbha":
+            return {"ok": False, "detail": "LOCAL_ONLY is on in .env: Kumbha stays on the local model"}
+        if url and (why := P.check_url(url, key or "x")):
+            return {"ok": False, "detail": why}
+        keys = [f"{pre}_BRAIN", f"{pre}_MODEL", f"{pre}_URL", f"{pre}_API_KEY"]
+        new = {f"{pre}_BRAIN": name, f"{pre}_MODEL": model, f"{pre}_URL": url}
+        if key:
+            new[f"{pre}_API_KEY"] = key
+        elif (os.getenv(f"{pre}_BRAIN", "").strip().lower() or ("auto" if role == "kumbha" else "gemini")) != name:
+            new[f"{pre}_API_KEY"] = ""
+        with self.brain_lock:
+            before = {k: os.environ.get(k) for k in keys}
+            for k, v in new.items():  # tried in the running app first; .env only once it works
+                if v:
+                    os.environ[k] = v
+                else:
+                    os.environ.pop(k, None)
+            try:
+                cfg = P.config(role)
+                found = B.check_brain(cfg) if name not in ("auto", "same") else ""
+                brain = self.engine.switch_brain(role)
+            except (Exception, SystemExit) as e:
+                for k, v in before.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+                log.warning("%s's brain unchanged: %s", self.engine.names(role), str(e)[:200])
+                return {"ok": False, "detail": str(e)[:240] or type(e).__name__}
+            P.save_env(new)
+            if role == "kumbha" and os.getenv("CHAT_BRAIN", "").strip().lower() == "same" and "chat" in self.engine.brains:
+                try:
+                    self.engine.switch_brain("chat")
+                except (Exception, SystemExit) as e:
+                    log.warning("%s keeps his brain: %s", B.chat_name(), str(e)[:200])
+        self._show_tray()
+        return {"ok": True, "detail": (f"{found}. " if found else "") + f"{self.engine.names(role)} now runs on {brain.label}."}
 
     def update(self, action: str) -> None:
         """'check': look for a newer release now. 'install': quit and let the downloaded installer update and restart

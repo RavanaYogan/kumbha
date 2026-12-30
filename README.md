@@ -85,10 +85,9 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
   him or gets answered: when the speakers were playing, what they played (recorded from the sound card's "Stereo
   Mix" input) is transcribed too, and words that match are ignored. You talking over a video still counts.
   English only: Tamil played by the PC isn't caught yet.
-- ✅ **Kumbha hears Tamil.** A second, multilingual Whisper checks each turn's language and writes Tamil speech in
-  Tamil script; the local model understands it ("Spotify open பண்ணு" opens Spotify).
-- ✅ **Kumbha answers Tamil in Tanglish.** He still acts locally; his short reply is rewritten in Tanglish by Gemini
-  and spoken by the Tamil voice Pallavi. English requests stay English (`KUMBHA_TANGLISH=off` for English only).
+- ⏸️ **Tamil speech: taken out for now (0.3.0).** The second, multilingual Whisper that heard Tamil used about
+  1 GB of GPU memory and ran on every turn, so Kumbha hears English only until it comes back in a lighter form.
+  Ravana still talks Tanglish.
 - ✅ **Voice effect.** An optional deep, metallic effect.
 - ✅ **Voice cloning pipeline.** Record your own clips, prepare long recordings and fine-tune GPT-SoVITS to speak in your voice (optional, see below).
 
@@ -278,6 +277,26 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 - An unclear answer is asked once more; then, like silence or the hotkey, it means no.
 - He doesn't ask about a contact or a window that isn't there; he says so instead.
 
+## Your own model or server
+
+Anyone who installs Kumbha can run him on their own model. Open the tray widget, click **Brains**, pick Kumbha or
+Ravana, pick a provider, type the model (and the key or address if it needs one) and press **Check and use**.
+Kumbha checks the server, the key and the model first (a free check, no request spent), switches the brain at once
+(no restart, the memory stays) and only then writes the settings into `.env`. If anything is wrong, nothing changes
+and the widget says why.
+
+- **On this PC, free and offline:** Ollama (built in), LM Studio, llama.cpp, or vLLM on your own GPU server.
+- **Online:** Gemini, OpenAI, Groq, OpenRouter, Mistral, DeepSeek, Together.
+- **Anything else** that speaks the OpenAI chat API: **Custom**, with its address (ending in `/v1`).
+- **Several models** separated by commas: when one is out of quota, busy or silent, the next one answers.
+- **Keys** stay in `.env` on this PC. They're never logged, never shown in the widget again, never sent anywhere
+  but the provider's own server, and only over `https` (plain `http` only to this PC or the home network). When the
+  provider changes, the old key is dropped, so one provider's key never goes to another.
+- **Adding a provider** that speaks the OpenAI chat API is one line in `src/kumbha/providers.py`.
+
+Kumbha on Ollama keeps the command brain tuned for small local models; on every other provider he streams like he
+does on Gemini, with the same computer actions.
+
 ## Settings (`.env`)
 
 | Setting | Default | What it does |
@@ -291,8 +310,12 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `HOME_CITY` | (empty) | City for "what's the weather" when no place is said |
 | `NEWS_REGION` | `IN` | Country for news headlines and for picking the right town in weather lookups |
 | `HEARD_KEEP` | `40` | Recent things you said kept in `data/heard` (wav + text, on this PC only) for testing recognition; `0` = keep none |
-| `KUMBHA_BRAIN` | `auto` | `auto` = local model if Ollama has it, else Gemini; or `ollama` / `gemini` |
-| `OLLAMA_MODEL` | `qwen3:4b-instruct` | Local model; `kumbha-qwen` is the fine-tuned one (see "The fine-tuned local brain") |
+| `KUMBHA_BRAIN` | `auto` | What Kumbha runs on: `auto` (local model if Ollama has it, else Gemini) or a provider: `ollama`, `gemini`, `openai`, `groq`, `openrouter`, `mistral`, `deepseek`, `together`, `lmstudio`, `llamacpp`, `vllm`, `custom`. Easiest from the widget's **Brains** page (see "Your own model or server") |
+| `KUMBHA_MODEL` | (the provider's default) | Kumbha's model, or several separated by commas (the next takes over when one is out of quota or busy) |
+| `KUMBHA_URL` | (the preset's address) | The server's address: needed for `custom`, or to point a preset at another machine or port |
+| `KUMBHA_API_KEY` | (empty) | Kumbha's key; empty = the provider's usual variable (`GROQ_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`...) |
+| `CHAT_BRAIN` | `gemini` | What Ravana runs on: any provider above, or `same` (Kumbha's provider, model and key). `CHAT_MODEL`, `CHAT_URL`, `CHAT_API_KEY` work like Kumbha's |
+| `OLLAMA_MODEL` | `qwen3:4b-instruct` | Local model when `KUMBHA_MODEL` is empty; `kumbha-qwen` is the fine-tuned one (see "The fine-tuned local brain") |
 | `GEMINI_MODELS` | `gemini-2.5-flash,gemini-3.1-flash-lite,gemini-2.5-flash-lite` | Kumbha's Gemini models, tried in turn |
 | `CHAT_GEMINI_API_KEY` | (empty) | Only used if `GEMINI_API_KEY` isn't set; Ravana uses `GEMINI_API_KEY` |
 | `CHAT_NAME` | `Ravana` | The chat character's name (also what you say to switch to him) |
@@ -307,9 +330,6 @@ Actions that reach other people or can lose work are checked by `decide.py` befo
 | `KUMBHA_PLANNER` | `lines` | How the local model writes PC commands: `lines` (one action per line, run as written) or `tools` (JSON tool calls) |
 | `PC_SOUND_CHECK` | `on` | Ignore speech that came out of the PC's speakers (needs a loopback input such as Stereo Mix) |
 | `PC_SOUND_DEVICE` | `stereo mix,what u hear,loopback` | Names of the loopback input to look for |
-| `TAMIL_EAR` | `on` | Hear Tamil speech (multilingual Whisper, ~1 GB on the GPU, ~0.2 s a turn); `off` = English only |
-| `TAMIL_WHISPER` | `large-v3-turbo` | The Tamil ear's Whisper model |
-| `KUMBHA_TANGLISH` | `on` | Answer Tamil requests in Tanglish (rewritten by Gemini); `off` = always English |
 | `KUMBHA_TAMIL_VOICE` | `ta-IN-PallaviNeural` | The voice for Kumbha's Tanglish replies |
 | `KUMBHA_BROWSER` | `brave` | Browser for "open the browser", websites and searches (brave, chrome, firefox, edge) |
 | `VOICE_WAKE` | `on` | Listen for "Hey Kumbha" / "Wake up, Kumbhakarna" in standby (`off` = hotkey only) |
