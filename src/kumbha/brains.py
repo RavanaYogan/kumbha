@@ -26,8 +26,10 @@ import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import numpy as np
+import psutil
 import requests
 from dotenv import load_dotenv
 from fastembed import TextEmbedding
@@ -37,6 +39,7 @@ from google.genai import types
 
 from kumbha import ROOT
 from kumbha import providers as P
+from kumbha.ends_with import ends_with_kumbha
 from kumbha.knowledge import PURE as ANSWERS
 from kumbha.knowledge import fix_weekdays, parse_day
 
@@ -472,8 +475,8 @@ def ollama_exe() -> str | None:
 
 
 def start_ollama(url: str) -> bool:
-    """Start `ollama serve` in the background (no window) and wait until it answers. It keeps running after
-    Kumbha closes, so the next start is instant; the model itself unloads after OLLAMA_KEEP of no use."""
+    """Start `ollama serve` in the background (no window) and wait until it answers. It ends with Kumbha, which
+    frees the graphics memory the model holds; while he runs, the model unloads after OLLAMA_KEEP of no use."""
     exe = ollama_exe()
     if not exe:
         log.info("Ollama isn't installed (expected %s)", OLLAMA_EXE)
@@ -481,11 +484,12 @@ def start_ollama(url: str) -> bool:
     host = re.sub(r"^https?://", "", url).rstrip("/")
     OLLAMA_LOG.parent.mkdir(parents=True, exist_ok=True)
     log.info("Starting the Ollama server: %s serve", exe)
-    subprocess.Popen([exe, "serve"], env=os.environ | {"OLLAMA_HOST": host}, stdin=subprocess.DEVNULL,
-                     stdout=OLLAMA_LOG.open("a"), stderr=subprocess.STDOUT,
-                     # a hidden console, not none: Ollama starts a runner process for every GPU check and model load,
-                     # and with DETACHED_PROCESS each of those opened its own terminal window (15 on one start)
-                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    server = subprocess.Popen([exe, "serve"], env=os.environ | {"OLLAMA_HOST": host}, stdin=subprocess.DEVNULL,
+                              stdout=OLLAMA_LOG.open("a"), stderr=subprocess.STDOUT,
+                              # a hidden console, not none: Ollama starts a runner process for every GPU check and
+                              # model load, and with DETACHED_PROCESS each opened its own window (15 on one start)
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    ends_with_kumbha(server.pid)
     end = time.monotonic() + OLLAMA_START_S
     while time.monotonic() < end:
         try:
@@ -497,10 +501,24 @@ def start_ollama(url: str) -> bool:
     return False
 
 
+def adopt_ollama(url: str) -> None:
+    """An Ollama that already answers ends with Kumbha too when it is his own copy (left by an older version that
+    kept it running). One you installed and started yourself is not his to stop."""
+    try:
+        port = urlsplit(url).port
+        for c in psutil.net_connections("tcp"):
+            if c.status == psutil.CONN_LISTEN and c.pid and c.laddr.port == port \
+                    and Path(psutil.Process(c.pid).exe()) == OLLAMA_EXE:
+                ends_with_kumbha(c.pid)
+    except (psutil.Error, OSError, ValueError) as e:
+        log.warning("Couldn't check whose Ollama is running: %s", e)
+
+
 def ollama_ready(url: str, model: str) -> bool:
     """True when the Ollama server answers (starting it if needed) and has the model pulled."""
     try:
         names = [m.get("name", "") for m in requests.get(f"{url}/api/tags", timeout=2).json().get("models", [])]
+        adopt_ollama(url)
     except (requests.RequestException, ValueError):
         if not start_ollama(url):
             return False

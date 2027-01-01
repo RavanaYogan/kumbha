@@ -218,6 +218,13 @@ def plain(text: str) -> str:
 WAKE_NAME_P = 0.12  # standby: how sure Whisper must be of the name itself (a real "Kumbha" 0.15-0.8, a cough 0.0)
 WAKE_NO_SPEECH = 0.5  # standby: stricter than NO_SPEECH
 WAKE_LOGPROB = -0.8
+# "Hey" said fast, as Whisper writes it: "Ye Kumbha", "Ekumbha", "K Kumbha". Only when it's the whole turn, and only
+# in standby: in a conversation these are ordinary words
+HEY_HEARD = re.compile(rf"^\W*(?:hey|he|a|e|ey|eh|ay|aye|ye|yeah|k|and|here|where|there)\W*{KUMBHA_HEARD}k?\W*$", re.I)
+HEY_NAME_P = 0.2
+# his name as Whisper writes it without the hotwords: "Hey Kumba", "He kum dah", "Hey Goomba" (a bare "Goomba" is a comb)
+NAME_UNHINTED = re.compile(r"\b(?:[kc](?:u|oo)m[\s-]?[bd]h?a+h?|(?:hey|he)\W+g(?:u|oo)mba+h?)\b", re.I)
+SURE_NO_SPEECH, SURE_LOGPROB = 0.1, -0.6  # clearly speech: worth a second listen when only the name is in doubt
 
 
 def hotwords(chat: bool | None = None) -> str:
@@ -236,20 +243,30 @@ def echoed_hotwords(text: str, hot: str) -> bool:
 def wake_heard(stt: WhisperModel, audio: np.ndarray, chat: bool | None = None) -> str | None:
     """Standby: what follows the wake phrase ("" for the phrase alone), or None. Stricter than transcribe(): with the
     names as hotwords Whisper writes "Kumbha" for a cough or a mumble, so the name itself must be clearly heard
-    (its word probability), and the clip must sound like speech."""
+    (its word probability), and the clip must sound like speech. When it does and only the name is in doubt, a second
+    listen without the hotwords decides: a real "Kumbha" still sounds like one, "come on" becomes "come on"."""
     hot = hotwords(chat)
     segs = list(stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, hotwords=hot, word_timestamps=True,
                            **DECODE)[0])
     text = " ".join(s.text for s in segs).strip()
-    rest = wake_rest(text)
+    rest, need = wake_rest(text), WAKE_NAME_P
+    if rest is None and HEY_HEARD.match(text):
+        rest, need = "", HEY_NAME_P
     if rest is None or not segs:
         return None
     name_p = max((w.probability for s in segs for w in (s.words or []) if re.search(KUMBHA_HEARD, w.word, re.I)), default=0.0)
     quiet, logp = max(s.no_speech_prob for s in segs), min(s.avg_logprob for s in segs)
-    if name_p < WAKE_NAME_P or quiet > WAKE_NO_SPEECH or logp < WAKE_LOGPROB or echoed_hotwords(text, hot):
-        log.info("Not a wake phrase: %r (name %.2f, no-speech %.2f, logprob %.2f)", text, name_p, quiet, logp)
+    good = name_p >= need and quiet <= WAKE_NO_SPEECH and logp >= WAKE_LOGPROB
+    again = ""
+    if name_p < need and quiet <= SURE_NO_SPEECH and logp >= SURE_LOGPROB:
+        again = " ".join(s.text for s in stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, **DECODE)[0]).strip()
+        good = bool(NAME_UNHINTED.search(again))
+    if not good or echoed_hotwords(text, hot):
+        log.info("Not a wake phrase: %r (name %.2f, no-speech %.2f, logprob %.2f)%s", text, name_p, quiet, logp,
+                 f", without the hint {again!r}" if again else "")
         return None
-    log.debug("Wake phrase %r (name %.2f, no-speech %.2f, logprob %.2f)", text, name_p, quiet, logp)
+    log.debug("Wake phrase %r (name %.2f, no-speech %.2f, logprob %.2f)%s", text, name_p, quiet, logp,
+              f", without the hint {again!r}" if again else "")
     return rest
 
 
