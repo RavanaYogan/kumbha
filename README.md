@@ -200,7 +200,8 @@ uses NSIS: the copy Nyabagam's electron-builder keeps in its cache, `makensis` o
    engines\ollama\ollama.exe pull qwen3:4b-instruct
    ```
    From then on Kumbha starts the Ollama server by herself, in the background, and runs commands on the GPU
-   (about 4 GB, well under a second per command once loaded). Its log is `logs/ollama.log`.
+   (about 4 GB, well under a second per command once loaded). The server stops when Kumbha does, so that memory is
+   free again. An Ollama you installed and started yourself is left running. Its log is `logs/ollama.log`.
 5. **Start Kumbha**
    ```
    uv run kumbha
@@ -504,6 +505,7 @@ src/kumbha/
   decide.py         which actions ask first, and reading a spoken yes or no
   playback.py       telling the PC's own sound (videos, calls, Kumbha) from you
   hotkey.py         the system-wide hotkey (Windows RegisterHotKey)
+  ends_with.py      programs that must end when Kumbha ends, also after a crash (Ollama)
   tamil.py          Tamil script to Tanglish, for what's shown on screen
   voices.py         Microsoft's Indian voices, Sarvam's Bulbul voices, the Parler voices, Kokoro voices, the voice effect, the cloned voice
   parler_server.py  the Indic Parler-TTS server (runs with engines/parler/.venv)
