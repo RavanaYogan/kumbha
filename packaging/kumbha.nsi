@@ -38,7 +38,7 @@ VIAddVersionKey "LegalCopyright" "Ravana Yogan"
 !define MUI_UNICON "${STAGE}\kumbha.ico"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Start Kumbha"
-!define MUI_FINISHPAGE_RUN_FUNCTION StartKumbha
+!define MUI_FINISHPAGE_RUN_FUNCTION OpenKumbha
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -64,7 +64,12 @@ FunctionEnd
 !insertmacro StopKumbha ""
 !insertmacro StopKumbha "un."
 
-Function StartKumbha
+Function StartKumbha  ; after an update: stays off if he was switched off in the tray
+  SetOutPath "$INSTDIR"
+  Exec '"${PYW}" -m kumbha.app --background'
+FunctionEnd
+
+Function OpenKumbha  ; the tick box on the last page: opened by hand, so he's active
   SetOutPath "$INSTDIR"
   Exec '"${PYW}" -m kumbha.app'
 FunctionEnd
@@ -89,9 +94,8 @@ Section "Kumbha"
   ${EndIf}
 
   CreateShortCut "$SMPROGRAMS\Kumbha.lnk" "${PYW}" "-m kumbha.app" "$INSTDIR\kumbha.ico" 0 SW_SHOWNORMAL "" "Kumbha voice assistant"
-  ${IfNot} ${Silent}  ; the first install, by hand: a desktop shortcut and start with Windows (the tray turns it off)
+  ${IfNot} ${Silent}  ; installed by hand: a desktop shortcut. He only runs when opened (the tray can start him with Windows)
     CreateShortCut "$DESKTOP\Kumbha.lnk" "${PYW}" "-m kumbha.app" "$INSTDIR\kumbha.ico" 0 SW_SHOWNORMAL "" "Kumbha voice assistant"
-    CreateShortCut "$SMSTARTUP\Kumbha.lnk" "${PYW}" "-m kumbha.app" "$INSTDIR\kumbha.ico" 0 SW_SHOWNORMAL "" "Kumbha voice assistant"
   ${EndIf}
 
   WriteUninstaller "$INSTDIR\Uninstall Kumbha.exe"

@@ -74,7 +74,7 @@ def set_autostart(on: bool) -> bool:
     exe = Path(sys.executable).with_name("pythonw.exe")
     exe = exe if exe.exists() else Path(sys.executable)
     ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:K_LINK); $s.TargetPath = $env:K_EXE; "
-          "$s.Arguments = '-m kumbha.app'; $s.WorkingDirectory = $env:K_DIR; $s.Description = 'Kumbha voice assistant'; $s.Save()")
+          "$s.Arguments = '-m kumbha.app --background'; $s.WorkingDirectory = $env:K_DIR; $s.Description = 'Kumbha voice assistant'; $s.Save()")
     r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True, text=True,
                        env=os.environ | {"K_LINK": str(STARTUP_LINK), "K_EXE": str(exe), "K_DIR": str(APP_DIR)},
                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)

@@ -19,6 +19,9 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 ## What's done so far
 
 **Voice assistant (Phase 1)**
+- ✅ **Active when you open him.** Click Kumbha's icon and, once he's loaded, he listens quietly for "Hey Kumbha"; he shows up
+  when you say it. A click also turns him back on when he's switched off. He only runs, and only uses the microphone,
+  after you open him.
 - ✅ **Wake word.** In standby, "Hey Kumbha" or "Wake up, Kumbhakarna" wakes him with a spoken greeting ("Welcome back, Master.
   Good evening. Ready when you are."). "Hey Kumbha, open Notepad" wakes him and does it in one go. What the mic hears in
   standby is checked for the wake phrase only, never kept or logged.
@@ -102,7 +105,8 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
   words typed in beside it, one by one (three lines, then they scroll); with subtitles off it stays a card. Click the island to type: it becomes a capsule with the
   text box inside. Sizes follow the screen, and the rounded edges are smooth (the window is see-through around them).
   The island never takes the keyboard focus by itself, so "minimise this" still means the window you were in.
-- ✅ **Start with Windows.** A Startup shortcut that runs Kumbha with `pythonw` (no console window). If the microphone, the GPU or
+- ✅ **Start with Windows.** Off unless you turn it on in the tray menu: a Startup shortcut that runs Kumbha with `pythonw`
+  (no console window). If the microphone, the GPU or
   Ollama isn't ready yet right after sign-in, he tries again; and if the microphone drops out later (the PC slept, a headset was
   unplugged), he picks it up again by himself.
 
@@ -144,8 +148,8 @@ Ravana talks through Gemini with his own free key. Speech recognition, voices an
 
 Kumbha also comes as a Windows installer, like Nyabagam: `Kumbha-Setup-<version>.exe` from the
 [releases](https://github.com/RavanaYogan/kumbha/releases). It installs for you only (no admin) into
-`%LOCALAPPDATA%\Programs\Kumbha`, adds Start menu and desktop shortcuts, and starts him with Windows (the tray menu
-turns that off). The first install downloads Python 3.11 and the packages, about 3 GB, with the uv inside the setup.
+`%LOCALAPPDATA%\Programs\Kumbha`, and adds Start menu and desktop shortcuts. He runs only when you open him (the
+tray menu can start him with Windows). The first install downloads Python 3.11 and the packages, about 3 GB, with the uv inside the setup.
 
 **Your things stay where they are.** The app holds only the code. His settings, keys (`.env`), memory, models
 (`engines/`) and logs live in `Documents\Kumbha` (or the folder in `KUMBHA_HOME`); on a new PC the setup's
@@ -506,6 +510,7 @@ src/kumbha/
   playback.py       telling the PC's own sound (videos, calls, Kumbha) from you
   hotkey.py         the system-wide hotkey (Windows RegisterHotKey)
   ends_with.py      programs that must end when Kumbha ends, also after a crash (Ollama)
+  opened.py         a click on his icon while he runs: the second start tells the first
   tamil.py          Tamil script to Tanglish, for what's shown on screen
   voices.py         Microsoft's Indian voices, Sarvam's Bulbul voices, the Parler voices, Kokoro voices, the voice effect, the cloned voice
   parler_server.py  the Indic Parler-TTS server (runs with engines/parler/.venv)

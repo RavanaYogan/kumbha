@@ -1,11 +1,13 @@
-"""Kumbha card: always running, woken by a hotkey, talks back, sleeps again.
+"""Kumbha card: opened by hand, listens in standby, shows up when he's called, talks back, sleeps again.
 
-Run:  uv run kumbha [--card] [--no-window]      (or: uv run python -m kumbha.app; pythonw for no console)
+Run:  uv run kumbha [--card] [--no-window] [--background]      (or: uv run python -m kumbha.app; pythonw for no console)
 Serves http://127.0.0.1:8765. By default Kumbha lives in the tray (kumbha.shell): a Face ID icon whose widget turns
 him and Ravana on or off, and an island under the notch that shows his face while he's awake. --card (or
 KUMBHA_UI=card) opens the old full-screen card instead.
 
 Flow:  asleep --wake phrase or hotkey--> greeting --> listening --> thinking/speaking --> listening (follow-up) --> asleep
+- Opening him by hand makes him active: in standby, hearing "Hey Kumbha", also when he was switched off in the tray.
+  --background (start with Windows, and the restart after an update) leaves that switch as it was.
 - "Hey Kumbha" or "Wake up, Kumbhakarna" wakes him from standby (VOICE_WAKE=off turns that off), and so does
   KUMBHA_HOTKEY (.env, default ctrl+alt+k). Pressed again while he's awake (listening, thinking or talking), the
   same key ends the conversation: he stops, says "Thank you. Bye, Master." and goes back to standby.
@@ -42,6 +44,11 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+from kumbha import opened
+
+if __name__ == "__main__" and len(sys.argv) == 1 and opened.tell_running():
+    sys.exit(0)  # his icon clicked while he runs: that one is told, and the slow imports below aren't needed
 
 import httpx
 import psutil
@@ -1127,6 +1134,13 @@ class Controls:
         if self.tray:
             self.tray.icon.update_menu()
 
+    def open_up(self) -> None:
+        """He was opened by hand, or his icon was clicked while he runs: he's active, so he hears "Hey Kumbha"."""
+        log.info("Opened by hand while %s", self.engine.phase)
+        if not self.values["kumbha"]:
+            self.set("kumbha", True)
+        self.engine.restart()  # after a crash: start again now, not after the pause
+
     def apply_hotkey(self) -> None:
         """The hotkey works only while Kumbha is switched on."""
         try:
@@ -1301,6 +1315,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-window", action="store_true", help="only the server: no tray, no island, no card")
     ap.add_argument("--card", action="store_true", help="the old full-screen card instead of the tray and island")
+    ap.add_argument("--background", action="store_true", help="not opened by hand: stay off if switched off in the tray")
     a = ap.parse_args()
     for name in ("stdout", "stderr"):  # pythonw has no console: libraries that print must not crash
         if getattr(sys, name) is None:
@@ -1331,9 +1346,11 @@ def tell_failure(e: BaseException) -> None:
 def run_app(a: argparse.Namespace) -> None:
     url = f"http://{HOST}:{PORT}"
     island = not a.card and not a.no_window and UI_MODE != "card" and os.name == "nt"
+    by_hand = not a.background and not a.no_window
     if already_running():
-        log.warning("Kumbha is already running at %s", url)
-        if not a.no_window and not island:
+        told = by_hand and opened.tell_running()
+        log.warning("Kumbha is already running at %s%s", url, ": told him he was opened" if told else "")
+        if not told and not a.no_window and not island:
             open_window(url, full=FULLSCREEN)
         return
 
@@ -1342,6 +1359,15 @@ def run_app(a: argparse.Namespace) -> None:
     engine = Engine(hub)
     controls = Controls(hub, engine)
     server = controls.server = Server((HOST, PORT), make_handler(hub, engine, controls))
+    if by_hand:
+        controls.open_up()
+
+    def opened_again() -> None:
+        if not island:  # the card may have been closed meanwhile
+            open_window(url, full=FULLSCREEN)
+        controls.open_up()
+    if not a.no_window:
+        opened.when_opened_again(opened_again)
     threading.Thread(target=engine.run, name="engine", daemon=True).start()
     controls.apply_hotkey()
     if island:  # the tray icon, the island under the notch and the widget; the window loop runs here until Quit
